@@ -10,7 +10,7 @@ import (
 	"github.com/MixinNetwork/mixin/kernel/internal/clock"
 	"github.com/MixinNetwork/mixin/p2p"
 	"github.com/MixinNetwork/mixin/storage"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,7 +25,7 @@ func (*missingFinalizationTransactions) CacheGetTransaction(crypto.Hash) (*commo
 }
 
 func TestFinalizationRetainsForwardingPeer(t *testing.T) {
-	cache, err := ristretto.NewCache(&ristretto.Config[[]byte, any]{NumCounters: 1000, MaxCost: 1024 * 1024, BufferItems: 64})
+	cache, err := util.NewCacheStore(1 << 20)
 	require.NoError(t, err)
 	t.Cleanup(cache.Close)
 	node := &Node{

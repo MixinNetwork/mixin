@@ -18,7 +18,7 @@ import (
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/mixin/p2p"
 	"github.com/MixinNetwork/mixin/storage"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 )
 
 type Node struct {
@@ -45,7 +45,7 @@ type Node struct {
 	startAt         time.Time
 	networkId       crypto.Hash
 	persistStore    storage.Store
-	cacheStore      *ristretto.Cache[[]byte, any]
+	cacheStore      *util.CacheStore
 	custom          *config.Custom
 
 	done      chan struct{}
@@ -72,7 +72,7 @@ type CNode struct {
 	ConsensusIndex int
 }
 
-func SetupNode(custom *config.Custom, store storage.Store, cache *ristretto.Cache[[]byte, any], gns *common.Genesis) (*Node, error) {
+func SetupNode(custom *config.Custom, store storage.Store, cache *util.CacheStore, gns *common.Genesis) (*Node, error) {
 	node := &Node{
 		SyncPoints:      &syncMap{mutex: new(sync.RWMutex), m: make(map[crypto.Hash]*p2p.SyncPoint)},
 		chains:          &chainsMap{m: make(map[crypto.Hash]*Chain)},
@@ -445,7 +445,7 @@ func (node *Node) Uptime() time.Duration {
 	return clock.Now().Sub(node.startAt)
 }
 
-func (node *Node) GetCacheStore() *ristretto.Cache[[]byte, any] {
+func (node *Node) GetCacheStore() *util.CacheStore {
 	return node.cacheStore
 }
 

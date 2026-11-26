@@ -313,14 +313,14 @@ func (node *Node) cacheVerifyCosi(snap crypto.Hash, sig *crypto.CosiSignature, c
 	key = binary.BigEndian.AppendUint64(key, sig.Mask)
 	value, found := node.cacheStore.Get(key)
 	if found {
-		signers := convertBytesToSigners(sig, value.([]byte))
+		signers := convertBytesToSigners(sig, value)
 		return signers, len(signers) == len(sig.Keys()) && len(signers) > 0
 	}
 
 	err := sig.FullVerify(publics, threshold, snap)
 	if err != nil {
 		logger.Verbosef("cacheVerifyCosi(%s, %d, %d) ERROR %s\n", snap, len(publics), threshold, err.Error())
-		node.cacheStore.Set(key, []byte{0}, 1)
+		node.cacheStore.Set(key, []byte{0})
 		return nil, false
 	}
 
@@ -329,7 +329,7 @@ func (node *Node) cacheVerifyCosi(snap crypto.Hash, sig *crypto.CosiSignature, c
 		signers[i] = cids[k]
 	}
 	vb := convertSignersToBytes(signers)
-	node.cacheStore.Set(key, vb, int64(len(vb)))
+	node.cacheStore.Set(key, vb)
 	return signers, true
 }
 

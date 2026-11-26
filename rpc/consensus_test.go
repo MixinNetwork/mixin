@@ -23,7 +23,6 @@ import (
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/mixin/storage"
 	"github.com/MixinNetwork/mixin/util"
-	"github.com/dgraph-io/ristretto/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1837,12 +1836,8 @@ func electSnapshotNode(nodes []*Node, node *kernel.Node, operation byte, now uin
 	return nil
 }
 
-func newCache(conf *config.Custom) *ristretto.Cache[[]byte, any] {
-	cache, err := ristretto.NewCache(&ristretto.Config[[]byte, any]{
-		NumCounters: 1e7, // number of keys to track frequency of (10M).
-		MaxCost:     int64(conf.Node.MemoryCacheSize) * 1024 * 1024,
-		BufferItems: 64, // number of keys per Get buffer.
-	})
+func newCache(conf *config.Custom) *util.CacheStore {
+	cache, err := util.NewCacheStore(int64(conf.Node.MemoryCacheSize) * 1024 * 1024)
 	if err != nil {
 		panic(err)
 	}

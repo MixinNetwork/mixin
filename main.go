@@ -15,7 +15,6 @@ import (
 	"github.com/MixinNetwork/mixin/rpc"
 	"github.com/MixinNetwork/mixin/storage"
 	"github.com/MixinNetwork/mixin/util"
-	"github.com/dgraph-io/ristretto/v2"
 	"github.com/urfave/cli/v2"
 )
 
@@ -704,11 +703,6 @@ func kernelCmd(c *cli.Context) error {
 	return node.Loop()
 }
 
-func newCache(conf *config.Custom) (*ristretto.Cache[[]byte, any], error) {
-	cost := int64(conf.Node.MemoryCacheSize * 1024 * 1024)
-	return ristretto.NewCache(&ristretto.Config[[]byte, any]{
-		NumCounters: cost / 1024 * 10,
-		MaxCost:     cost,
-		BufferItems: 64,
-	})
+func newCache(conf *config.Custom) (*util.CacheStore, error) {
+	return util.NewCacheStore(int64(conf.Node.MemoryCacheSize) * 1024 * 1024)
 }

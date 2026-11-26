@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/MixinNetwork/mixin/crypto"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 )
 
 type confirmMap struct {
-	cache *ristretto.Cache[[]byte, any]
+	cache *util.CacheStore
 }
 
 func (m *confirmMap) contains(key []byte, duration time.Duration) bool {
@@ -20,7 +20,7 @@ func (m *confirmMap) contains(key []byte, duration time.Duration) bool {
 	}
 	val, found := m.cache.Get(key)
 	if found {
-		ts := time.Unix(0, int64(binary.BigEndian.Uint64(val.([]byte))))
+		ts := time.Unix(0, int64(binary.BigEndian.Uint64(val)))
 		return ts.Add(duration).After(time.Now())
 	}
 	return false
@@ -32,7 +32,7 @@ func (m *confirmMap) store(key []byte, ts time.Time) {
 	}
 	buf := make([]byte, 8)
 	binary.BigEndian.PutUint64(buf, uint64(ts.UnixNano()))
-	m.cache.Set(key, buf, 8)
+	m.cache.Set(key, buf)
 }
 
 type remoteRelayer struct {
