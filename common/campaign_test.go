@@ -609,7 +609,7 @@ func TestValidationHelpersCampaign(t *testing.T) {
 
 	_, _, err = (&Transaction{Outputs: []*Output{{
 		Type:   OutputTypeScript,
-		Amount: Zero,
+		Amount: Integer{},
 		Keys:   utxo.Keys,
 		Mask:   utxo.Mask,
 		Script: NewThresholdScript(1),
@@ -910,7 +910,7 @@ func TestDepositAndCapacityCampaign(t *testing.T) {
 	require.ErrorContains(tx.verifyDepositData(store), "invalid asset data")
 
 	badDeposit = *deposit
-	badDeposit.Amount = Zero
+	badDeposit.Amount = Integer{}
 	tx.Inputs[0].Deposit = &badDeposit
 	require.ErrorContains(tx.verifyDepositData(store), "invalid amount")
 

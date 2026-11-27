@@ -37,8 +37,8 @@ func TestReadersReturnMalformedResponseErrors(t *testing.T) {
 			_, _, err := GetDepositTransaction("http://rpc/", "chain", "hash", 0)
 			return err
 		}},
-		{"snapshot", []string{`[]`, `{}`, `{"hex":1}`, `{"hex":"zz"}`, `{"hex":"00"}`}, func() error {
-			_, err := GetSnapshot("http://rpc/", "hash")
+		{"snapshot", []string{`[]`, `{}`, `{"hex":1}`, `{"hex":"zz"}`, `{"hex":"00"}`, `{"hash":"invalid"}`}, func() error {
+			_, err := GetSnapshot("http://rpc/", crypto.Blake3Hash([]byte("snapshot")).String())
 			return err
 		}},
 		{"utxo", []string{`[]`, `{"amount":"invalid"}`, `{"amount":"-1"}`, `{"mask":"invalid"}`}, func() error {

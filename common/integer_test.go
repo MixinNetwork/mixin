@@ -23,6 +23,15 @@ func TestIntegerUnmarshalJSONRejectsInvalidAmounts(t *testing.T) {
 	require.Equal(t, "1.23456789", amount.String())
 }
 
+func TestIntegerUnmarshalJSONIntoCopy(t *testing.T) {
+	original := NewInteger(1)
+	copied := original
+
+	require.NoError(t, json.Unmarshal([]byte(`"2"`), &copied))
+	require.Equal(t, "2.00000000", copied.String())
+	require.Equal(t, "1.00000000", original.String())
+}
+
 func TestIntegerScientificNotation(t *testing.T) {
 	for _, tc := range []struct {
 		input string
@@ -59,6 +68,28 @@ func TestIntegerScientificNotation(t *testing.T) {
 			require.Equal(t, "42.00000000", amount.String())
 		})
 	}
+}
+
+func TestIntegerBinaryZero(t *testing.T) {
+	enc := NewEncoder()
+	enc.WriteInteger(Integer{})
+	require.Equal(t, []byte{0, 0}, enc.Bytes())
+
+	got, err := NewDecoder(enc.Bytes()).ReadInteger()
+	require.NoError(t, err)
+	require.Zero(t, got.Sign())
+
+	enc.WriteInteger(NewInteger(1))
+	dec := NewDecoder(enc.Bytes())
+	got, err = dec.ReadInteger()
+	require.NoError(t, err)
+	require.Zero(t, got.Sign())
+	got, err = dec.ReadInteger()
+	require.NoError(t, err)
+	require.Zero(t, got.Cmp(NewInteger(1)))
+
+	_, err = NewDecoder([]byte{0, 1}).ReadInteger()
+	require.Error(t, err)
 }
 
 func TestIntegerMaximumEncodedSize(t *testing.T) {

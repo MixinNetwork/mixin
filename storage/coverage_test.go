@@ -203,7 +203,7 @@ func TestAssetTotalAndErrorBranches(t *testing.T) {
 	readAsset, balance, err := store.ReadAssetWithBalance(assetID)
 	require.Nil(err)
 	require.Nil(readAsset)
-	require.Equal(0, balance.Cmp(common.Zero))
+	require.Zero(balance.Sign())
 
 	err = store.snapshotsDB.Update(func(txn *badger.Txn) error {
 		missingTx := common.NewTransactionV5(assetID)

@@ -468,14 +468,9 @@ func (dec *Decoder) ReadUint64() (uint64, error) {
 }
 
 func (dec *Decoder) ReadInteger() (Integer, error) {
-	il, err := dec.ReadInt()
+	b, err := dec.ReadBytes()
 	if err != nil {
-		return Zero, err
-	}
-	b := make([]byte, il)
-	err = dec.Read(b)
-	if err != nil {
-		return Zero, err
+		return Integer{}, err
 	}
 	var d Integer
 	d.i.SetBytes(b)

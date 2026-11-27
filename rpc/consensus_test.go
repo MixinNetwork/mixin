@@ -615,7 +615,7 @@ func testCheckMintDistributions(t *testing.T, node string) {
 	require.Equal(uint64(1707), mint.Batch)
 	require.Equal(daily, mint.Amount)
 	require.Len(tx.Outputs, NODES+2)
-	total := common.Zero
+	var total common.Integer
 	for i, o := range tx.Outputs {
 		if i < NODES {
 			total = total.Add(o.Amount)
@@ -875,7 +875,7 @@ func testConsolidateSpendableInputs(t *testing.T, nodes []*Node, domain common.A
 
 			chunk := inputs[start:end]
 			rawInputs := make([]map[string]any, 0, len(chunk))
-			total := common.Zero
+			var total common.Integer
 			for _, in := range chunk {
 				rawInputs = append(rawInputs, map[string]any{
 					"hash":  in.Input.Hash.String(),

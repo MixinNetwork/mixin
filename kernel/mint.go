@@ -259,7 +259,8 @@ func (node *Node) lastMintDistribution() *common.MintData {
 }
 
 func poolSizeUniversal(batch int) common.Integer {
-	mint, pool := common.Zero, MintPool
+	var mint common.Integer
+	pool := MintPool
 	for range batch / MintYearDays {
 		year := MintYearPercent.Product(pool)
 		mint = mint.Add(year)
@@ -334,18 +335,18 @@ func (node *Node) validateMintSnapshot(snap *common.Snapshot, tx *common.Version
 
 func (node *Node) checkUniversalMintPossibility(timestamp uint64, validateOnly bool) (uint64, common.Integer) {
 	if timestamp <= node.Epoch {
-		return 0, common.Zero
+		return 0, common.Integer{}
 	}
 
 	since := timestamp - node.Epoch
 	hours := int(since / 3600000000000)
 	batch := uint64(hours / 24)
 	if batch < 1 {
-		return 0, common.Zero
+		return 0, common.Integer{}
 	}
 	kmb, kme := config.KernelMintTimeBegin, config.KernelMintTimeEnd
 	if hours%24 < kmb || hours%24 > kme {
-		return 0, common.Zero
+		return 0, common.Integer{}
 	}
 
 	dist := node.lastMintDistribution()
@@ -353,13 +354,13 @@ func (node *Node) checkUniversalMintPossibility(timestamp uint64, validateOnly b
 		batch, dist.Amount, dist.Batch)
 
 	if batch < dist.Batch {
-		return 0, common.Zero
+		return 0, common.Integer{}
 	}
 	if batch == dist.Batch {
 		if validateOnly {
 			return batch, dist.Amount
 		}
-		return 0, common.Zero
+		return 0, common.Integer{}
 	}
 
 	amount := mintMultiBatchesSize(dist.Batch, batch)

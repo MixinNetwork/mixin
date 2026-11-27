@@ -201,7 +201,7 @@ func (tx *Transaction) validateCustodianUpdateNodes(store CustodianReader, now u
 	if len(filter) != len(prev.Nodes) {
 		panic(prev.Custodian.String())
 	}
-	total := Zero
+	var total Integer
 	newPrice := NewInteger(custodianNodeNewPrice)
 	updatePrice := NewInteger(custodianNodeUpdatePrice)
 	for _, n := range curs.Nodes {

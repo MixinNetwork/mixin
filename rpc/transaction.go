@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,12 +11,18 @@ import (
 )
 
 func GetSnapshot(rpc, hash string) (*common.SnapshotWithTopologicalOrder, error) {
+	expected, err := crypto.HashFromString(hash)
+	if err != nil {
+		return nil, fmt.Errorf("invalid snapshot hash: %w", err)
+	}
 	raw, err := CallMixinRPC(rpc, "getsnapshot", []any{hash})
 	if err != nil || raw == nil {
 		return nil, err
 	}
 	var signed struct {
-		Hex string `json:"hex"`
+		Hex      string       `json:"hex"`
+		Hash     *crypto.Hash `json:"hash"`
+		Topology *uint64      `json:"topology"`
 	}
 	err = json.Unmarshal(raw, &signed)
 	if err != nil {
@@ -25,11 +32,25 @@ func GetSnapshot(rpc, hash string) (*common.SnapshotWithTopologicalOrder, error)
 	if err != nil {
 		return nil, fmt.Errorf("decode snapshot hex: %w", err)
 	}
-	ver, err := common.UnmarshalVersionedSnapshot(payload)
+	snap, err := common.UnmarshalVersionedSnapshot(payload)
 	if err != nil {
 		return nil, fmt.Errorf("decode snapshot: %w", err)
 	}
-	return ver, nil
+	// The shared decoder also accepts bare snapshots that omit the topology.
+	if snap.TopologicalOrder == 0 && !bytes.Equal(payload, snap.VersionedMarshal()) {
+		return nil, fmt.Errorf("snapshot encoding is missing its topological order")
+	}
+	if signed.Topology != nil && *signed.Topology != snap.TopologicalOrder {
+		return nil, fmt.Errorf("snapshot response topology %d does not match encoded topology %d", *signed.Topology, snap.TopologicalOrder)
+	}
+	snap.Hash = snap.PayloadHash()
+	if snap.Hash != expected {
+		return nil, fmt.Errorf("snapshot payload hash %s does not match requested hash %s", snap.Hash, expected)
+	}
+	if signed.Hash != nil && *signed.Hash != snap.Hash {
+		return nil, fmt.Errorf("snapshot response hash %s does not match payload hash %s", *signed.Hash, snap.Hash)
+	}
+	return snap, nil
 }
 
 func GetTransaction(rpc, hash string) (*common.VersionedTransaction, string, error) {
