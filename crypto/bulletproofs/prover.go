@@ -10,8 +10,9 @@ import (
 )
 
 // Prove constructs one aggregated Monero-compatible Bulletproofs+ proof and
-// returns the corresponding ordinary Pedersen commitments. Randomness defaults
-// to crypto/rand.Reader when random is nil.
+// returns the corresponding ordinary Pedersen commitments. Pass nil for random
+// to use crypto/rand.Reader. A custom reader must supply fresh, unpredictable
+// randomness for every proof. Reusing prover randomness can reveal the witness.
 func Prove(values []uint64, blindings []Scalar, random io.Reader) (*Proof, []Commitment, error) {
 	if len(values) != len(blindings) {
 		return nil, nil, ErrMismatchedWitness

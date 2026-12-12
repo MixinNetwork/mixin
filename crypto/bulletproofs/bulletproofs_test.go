@@ -39,6 +39,19 @@ func testBlind(value byte) Scalar {
 	return blind
 }
 
+func TestMoneroGenerators(t *testing.T) {
+	// Monero v0.18.5.1 init_exponents, compressed with ge_p3_tobytes in
+	// Gi, Hi order for every index, including the multi-byte varint indices.
+	cache := loadGenerators()
+	hash := sha256.New()
+	for i := range cache.g {
+		hash.Write(cache.g[i].Bytes())
+		hash.Write(cache.h[i].Bytes())
+	}
+	require.Equal(t, "35775deae589ea2c4bada6230a06b2f251ea8754767efd93bcc42edb0918e3f8", hex.EncodeToString(hash.Sum(nil)))
+	require.Equal(t, "4a677c90eb73051e790da45591107f6ee105904d9187c5d35471096c445a2275", hex.EncodeToString(cache.initialTranscript[:]))
+}
+
 func TestMoneroValidBoundaries(t *testing.T) {
 	for _, value := range []uint64{0, 1, math.MaxUint64} {
 		proof, commitments, err := Prove(
@@ -50,9 +63,8 @@ func TestMoneroValidBoundaries(t *testing.T) {
 }
 
 func TestMoneroValidAggregated(t *testing.T) {
-	// These SHA-256 digests were independently produced by P2Pool consensus
-	// v5.0.10 for the same witnesses and scalar stream. Monero's own unit test
-	// generates proofs at run time rather than publishing serialized fixtures.
+	// Monero v0.18.5.1 (serialization::dump_binary) and P2Pool consensus
+	// v5.0.10 produced identical bytes for these witnesses and scalar stream.
 	wantProofDigests := [...]string{
 		"6fdd03c9d8e5b172aed9a0316fb8f84eee0daf97638d5db201fec999ec843939",
 		"61d66d093f38743c496ad4757eee7eb2393a99a61645d5c6fa3017a6ebf57f6b",
@@ -170,16 +182,22 @@ func TestMoneroTorsionMutationsRejected(t *testing.T) {
 func TestMoneroRandomScalarRejectionSampling(t *testing.T) {
 	// Monero rejects values at or above 15*l and zero after reduction.
 	var zero [32]byte
-	var one [32]byte
-	one[0] = 1
+	above := scalarLimit
+	above[0]++ // Reduces to one, so the zero check alone would accept it.
+	last := scalarLimit
+	last[0]--
 	random := io.MultiReader(
+		bytes.NewReader(above[:]),
 		bytes.NewReader(scalarLimit[:]),
 		bytes.NewReader(zero[:]),
-		bytes.NewReader(one[:]),
+		bytes.NewReader(testScalarOrder[:]),
+		bytes.NewReader(last[:]),
 	)
 	got, err := RandomScalar(random)
 	require.NoError(t, err)
-	require.Equal(t, testBlind(1), got)
+	want := testScalarOrder
+	want[0]--
+	require.Equal(t, want, got)
 }
 
 func TestProofEncodingStrictRoundTrip(t *testing.T) {
@@ -249,15 +267,9 @@ func TestInputValidation(t *testing.T) {
 	_, _, err = Prove(make([]uint64, MaxCommitments+1), make([]Scalar, MaxCommitments+1), newScalarSequenceReader())
 	require.ErrorIs(t, err, ErrTooManyCommitments)
 
-	nonCanonical := Scalar{
-		0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
-		0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
-	}
-	_, err = Commit(1, nonCanonical)
+	_, err = Commit(1, testScalarOrder)
 	require.ErrorIs(t, err, ErrInvalidScalar)
-	_, _, err = Prove([]uint64{1}, []Scalar{nonCanonical}, newScalarSequenceReader())
+	_, _, err = Prove([]uint64{1}, []Scalar{testScalarOrder}, newScalarSequenceReader())
 	require.ErrorIs(t, err, ErrInvalidScalar)
 
 	failingReader := io.MultiReader(bytes.NewReader(make([]byte, 7)), errorReader{})
@@ -328,6 +340,18 @@ func TestIdentityCommitmentAccepted(t *testing.T) {
 	valid, err := verifyBatch([]BatchItem{{Proof: proof, Commitments: commitments}}, newScalarSequenceReader())
 	require.NoError(t, err)
 	require.True(t, valid)
+
+	// Both encodings decode to the same identity in edwards25519. Reject
+	// them before the transcript can normalize them into the valid point.
+	unreduced := Commitment{0: 0xee, 31: 0x7f} // y = 2^255 - 19 + 1
+	for i := 1; i < 31; i++ {
+		unreduced[i] = 0xff
+	}
+	for _, alias := range []Commitment{{1, 31: 0x80}, unreduced} {
+		_, err := decodeCommitment(alias)
+		require.ErrorIs(t, err, ErrInvalidPoint)
+		require.False(t, proof.Verify([]Commitment{alias}))
+	}
 }
 
 func TestProofRoundsMustMatchCommitmentCount(t *testing.T) {
@@ -402,6 +426,25 @@ func TestMoneroMainnetFixture(t *testing.T) {
 		commitments = append(commitments, commitment)
 	}
 	require.True(t, proof.Verify(commitments))
+
+	// Intermediate challenges from the pinned C++ verifier. These isolate
+	// commitment rescaling and transcript order from the final equation.
+	points := make([]*edwards25519.Point, len(commitments))
+	for i, c := range commitments {
+		points[i], err = decodeCommitment(c)
+		require.NoError(t, err)
+	}
+	tr := startTranscript(points)
+	require.Equal(t, "d6827e745980c953cfaea97a4791b72894fb32a78e5cc9822071c69c84fd620b", hex.EncodeToString(tr.Bytes()))
+	data, err := computeRange(points, tr, proof.A)
+	require.NoError(t, err)
+	require.Equal(t, "be1f304af185ca1351b2a2bb8c79330ff35acd5d63596b75ea5ae45477a71307", hex.EncodeToString(data.y.Bytes()))
+	require.Equal(t, "b5237965cc3a819575a80cf3c4132d0438bb38bd7ba1d102d18827d064be8006", hex.EncodeToString(tr.Bytes()))
+	for i := range proof.L {
+		tr = transcriptPoints(tr, proof.L[i], proof.R[i])
+	}
+	e := transcriptPoints(tr, proof.A1, proof.B)
+	require.Equal(t, "68a264307b97b8adb381610ed0cf3233c89cbc1f247d4fa050e1995e15ca140a", hex.EncodeToString(e.Bytes()))
 
 	reencoded, err := proof.MarshalBinary()
 	require.NoError(t, err)

@@ -43,14 +43,18 @@ var loadGenerators = sync.OnceValue(func() *generatorCache {
 	base := make([]byte, 0, 32+len(generatorDomain)+binary.MaxVarintLen64)
 	base = append(base, value.Bytes()...)
 	base = append(base, generatorDomain...)
-	for i := 0; i < len(cache.g); i++ {
-		evenInput := binary.AppendUvarint(append([]byte(nil), base...), uint64(2*i))
-		evenHash := keccak256(evenInput)
-		cache.h[i] = biasedHashToPoint(evenHash[:])
-
-		oddInput := binary.AppendUvarint(append([]byte(nil), base...), uint64(2*i+1))
-		oddHash := keccak256(oddInput)
-		cache.g[i] = biasedHashToPoint(oddHash[:])
+	// Match Monero's get_exponent check on the fixed public parameters.
+	exponent := func(index int) *edwards25519.Point {
+		hash := keccak256(binary.AppendUvarint(base, uint64(index)))
+		p := biasedHashToPoint(hash[:])
+		if p.Equal(edwards25519.NewIdentityPoint()) == 1 {
+			panic("bulletproofs+: identity generator")
+		}
+		return p
+	}
+	for i := range cache.g {
+		cache.h[i] = exponent(2 * i)
+		cache.g[i] = exponent(2*i + 1)
 	}
 
 	initialHash := keccak256([]byte(transcriptDomain))
