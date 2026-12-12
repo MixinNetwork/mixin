@@ -12,8 +12,7 @@ import (
 
 const Precision = 8
 
-var Zero = NewInteger(0)
-
+// Integer is a nonnegative amount with eight decimal places. Its zero value represents zero.
 type Integer struct {
 	i big.Int
 }
@@ -132,6 +131,6 @@ func (x *Integer) UnmarshalJSON(b []byte) error {
 	if err != nil {
 		return err
 	}
-	x.i.SetBytes(i.i.Bytes())
+	*x = i
 	return nil
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/MixinNetwork/mixin/config"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/mixin/storage"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,11 +106,7 @@ func setupTestNode(require *require.Assertions, dir string) *Node {
 	gns, err := common.ReadGenesis(dir + "/genesis.json")
 	require.Nil(err)
 
-	cache, err := ristretto.NewCache(&ristretto.Config[[]byte, any]{
-		NumCounters: 1e7, // number of keys to track frequency of (10M).
-		MaxCost:     1 << 30,
-		BufferItems: 64, // number of keys per Get buffer.
-	})
+	cache, err := util.NewCacheStore(1 << 30)
 	require.Nil(err)
 
 	store, err := storage.NewBadgerStore(custom, dir)

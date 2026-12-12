@@ -267,19 +267,19 @@ func (tx *Transaction) validateOutputs() (Integer, []*crypto.Key, error) {
 	ghostKeys := make([]*crypto.Key, 0)
 	for _, o := range tx.Outputs {
 		if len(o.Keys) > SliceCountLimit {
-			return Zero, nil, fmt.Errorf("invalid output keys count %d", len(o.Keys))
+			return Integer{}, nil, fmt.Errorf("invalid output keys count %d", len(o.Keys))
 		}
 		if o.Amount.Sign() <= 0 {
-			return Zero, nil, fmt.Errorf("invalid output amount %s", o.Amount.String())
+			return Integer{}, nil, fmt.Errorf("invalid output amount %s", o.Amount.String())
 		}
 
 		for _, k := range o.Keys {
 			if ghostKeysFilter[*k] {
-				return Zero, nil, fmt.Errorf("invalid output key %s", k.String())
+				return Integer{}, nil, fmt.Errorf("invalid output key %s", k.String())
 			}
 			ghostKeysFilter[*k] = true
 			if !k.CheckPublicKey() {
-				return Zero, nil, fmt.Errorf("invalid output key format %s", k.String())
+				return Integer{}, nil, fmt.Errorf("invalid output key format %s", k.String())
 			}
 			ghostKeys = append(ghostKeys, k)
 		}
@@ -290,27 +290,27 @@ func (tx *Transaction) validateOutputs() (Integer, []*crypto.Key, error) {
 			OutputTypeNodePledge,
 			OutputTypeNodeAccept:
 			if len(o.Keys) != 0 {
-				return Zero, nil, fmt.Errorf("invalid output keys count %d for kernel multisig transaction", len(o.Keys))
+				return Integer{}, nil, fmt.Errorf("invalid output keys count %d for kernel multisig transaction", len(o.Keys))
 			}
 			if len(o.Script) != 0 {
-				return Zero, nil, fmt.Errorf("invalid output script %s for kernel multisig transaction", o.Script)
+				return Integer{}, nil, fmt.Errorf("invalid output script %s for kernel multisig transaction", o.Script)
 			}
 			if o.Mask.HasValue() {
-				return Zero, nil, fmt.Errorf("invalid output empty mask %s for kernel multisig transaction", o.Mask)
+				return Integer{}, nil, fmt.Errorf("invalid output empty mask %s for kernel multisig transaction", o.Mask)
 			}
 		default:
 			err := o.Script.VerifyFormat()
 			if err != nil {
-				return Zero, nil, err
+				return Integer{}, nil, err
 			}
 			if !o.Mask.HasValue() {
-				return Zero, nil, fmt.Errorf("invalid script output empty mask %s", o.Mask)
+				return Integer{}, nil, fmt.Errorf("invalid script output empty mask %s", o.Mask)
 			}
 			if !o.Mask.CheckPublicKey() {
-				return Zero, nil, fmt.Errorf("invalid output mask format %s", o.Mask)
+				return Integer{}, nil, fmt.Errorf("invalid output mask format %s", o.Mask)
 			}
 			if o.Withdrawal != nil {
-				return Zero, nil, fmt.Errorf("invalid script output with withdrawal %s", o.Withdrawal.Address)
+				return Integer{}, nil, fmt.Errorf("invalid script output with withdrawal %s", o.Withdrawal.Address)
 			}
 		}
 		outputAmount = outputAmount.Add(o.Amount)

@@ -15,11 +15,11 @@ func (s *BadgerStore) ReadAssetWithBalance(id crypto.Hash) (*common.Asset, commo
 
 	asset, err := readAssetInfo(txn, id)
 	if err != nil || asset == nil {
-		return nil, common.Zero, err
+		return nil, common.Integer{}, err
 	}
 	balance, err := readTotalInAsset(txn, id)
 	if err != nil {
-		return nil, common.Zero, err
+		return nil, common.Integer{}, err
 	}
 	return asset, balance, nil
 }
@@ -28,13 +28,13 @@ func readTotalInAsset(txn *badger.Txn, hash crypto.Hash) (common.Integer, error)
 	key := graphAssetTotalKey(hash)
 	item, err := txn.Get(key)
 	if err == badger.ErrKeyNotFound {
-		return common.Zero, nil
+		return common.Integer{}, nil
 	} else if err != nil {
-		return common.Zero, err
+		return common.Integer{}, err
 	}
 	val, err := item.ValueCopy(nil)
 	if err != nil {
-		return common.Zero, err
+		return common.Integer{}, err
 	}
 	return common.NewIntegerFromString(string(val)), nil
 }

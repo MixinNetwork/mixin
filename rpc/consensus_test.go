@@ -23,7 +23,6 @@ import (
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/mixin/storage"
 	"github.com/MixinNetwork/mixin/util"
-	"github.com/dgraph-io/ristretto/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -509,6 +508,13 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 	cst := testGetSnapshotSoleTransaction(nodes[1].Host, info.Consensus.String())
 	require.Equal("1bdd5f4129b24279deaaecb18cf19ebf88e9c873a768b822471451dbcc24e1eb", cst.String())
 	domain := signers[0]
+	data, err := CallMixinRPC("http://"+nodes[0].Host, "listcustodianupdates", []any{})
+	require.NoError(err)
+	var previous []struct {
+		Transaction crypto.Hash `json:"transaction"`
+	}
+	require.NoError(json.Unmarshal(data, &previous))
+	require.NotEmpty(previous)
 
 	seed := make([]byte, 64)
 	crypto.ReadRand(seed)
@@ -536,7 +542,7 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 	for _, n := range custodianNodes {
 		sortedExtra = append(sortedExtra, n.Extra...)
 	}
-	sh := crypto.Blake3Hash(sortedExtra)
+	sh := common.CustodianUpdateNodesApprovalHash(sortedExtra, previous[len(previous)-1].Transaction)
 	sig := domain.PrivateSpendKey.Sign(sh)
 	tx.Extra = append(sortedExtra, sig[:]...)
 	tx.References = []crypto.Hash{cst}
@@ -582,7 +588,7 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 	require.Nil(err)
 	require.True(hash.HasValue())
 
-	data, err := CallMixinRPC("http://"+enode.Host, "listcustodianupdates", []any{})
+	data, err = CallMixinRPC("http://"+enode.Host, "listcustodianupdates", []any{})
 	require.Nil(err)
 	var curs []*struct {
 		Custodian   string `json:"custodian"`
@@ -609,7 +615,7 @@ func testCheckMintDistributions(t *testing.T, node string) {
 	require.Equal(uint64(1707), mint.Batch)
 	require.Equal(daily, mint.Amount)
 	require.Len(tx.Outputs, NODES+2)
-	total := common.Zero
+	var total common.Integer
 	for i, o := range tx.Outputs {
 		if i < NODES {
 			total = total.Add(o.Amount)
@@ -869,7 +875,7 @@ func testConsolidateSpendableInputs(t *testing.T, nodes []*Node, domain common.A
 
 			chunk := inputs[start:end]
 			rawInputs := make([]map[string]any, 0, len(chunk))
-			total := common.Zero
+			var total common.Integer
 			for _, in := range chunk {
 				rawInputs = append(rawInputs, map[string]any{
 					"hash":  in.Input.Hash.String(),
@@ -1830,12 +1836,8 @@ func electSnapshotNode(nodes []*Node, node *kernel.Node, operation byte, now uin
 	return nil
 }
 
-func newCache(conf *config.Custom) *ristretto.Cache[[]byte, any] {
-	cache, err := ristretto.NewCache(&ristretto.Config[[]byte, any]{
-		NumCounters: 1e7, // number of keys to track frequency of (10M).
-		MaxCost:     int64(conf.Node.MemoryCacheSize) * 1024 * 1024,
-		BufferItems: 64, // number of keys per Get buffer.
-	})
+func newCache(conf *config.Custom) *util.CacheStore {
+	cache, err := util.NewCacheStore(int64(conf.Node.MemoryCacheSize) * 1024 * 1024)
 	if err != nil {
 		panic(err)
 	}

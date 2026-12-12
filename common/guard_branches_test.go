@@ -12,12 +12,12 @@ import (
 func TestIntegerRejectsInvalidOperands(t *testing.T) {
 	require.Panics(t, func() { NewIntegerFromString("not-a-number") })
 	require.Panics(t, func() { NewIntegerFromString("-1") })
-	require.Panics(t, func() { NewInteger(1).Add(Zero) })
-	require.Panics(t, func() { NewInteger(1).Sub(Zero) })
+	require.Panics(t, func() { NewInteger(1).Add(Integer{}) })
+	require.Panics(t, func() { NewInteger(1).Sub(Integer{}) })
 	require.Panics(t, func() { NewInteger(1).Sub(NewInteger(2)) })
 	require.Panics(t, func() { NewInteger(1).Mul(0) })
 	require.Panics(t, func() { NewInteger(1).Div(0) })
-	require.Panics(t, func() { Zero.Count(NewInteger(1)) })
+	require.Panics(t, func() { Integer{}.Count(NewInteger(1)) })
 	require.Panics(t, func() {
 		NewIntegerFromString("18446744073709551616").Count(NewInteger(1))
 	})

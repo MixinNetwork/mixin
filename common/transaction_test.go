@@ -298,7 +298,7 @@ type storeImpl struct {
 }
 
 func (store storeImpl) ReadAssetWithBalance(_ crypto.Hash) (*Asset, Integer, error) {
-	return nil, Zero, nil
+	return nil, Integer{}, nil
 }
 
 func (store storeImpl) ReadUTXOKeys(hash crypto.Hash, index uint) (*UTXOKeys, error) {

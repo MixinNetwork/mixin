@@ -2,8 +2,10 @@ package rpc
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/MixinNetwork/mixin/common"
@@ -49,6 +51,69 @@ func useReaderTestServer(t *testing.T, store *readerTestStore) {
 	previous := rpcHTTPClient
 	rpcHTTPClient = &http.Client{Transport: handlerTransport{server.Handler}}
 	t.Cleanup(func() { rpcHTTPClient = previous })
+}
+
+func TestGetSnapshotHash(t *testing.T) {
+	snap := &common.SnapshotWithTopologicalOrder{
+		Snapshot: &common.Snapshot{
+			Version:      common.SnapshotVersionCommonEncoding,
+			NodeId:       crypto.Blake3Hash([]byte("node")),
+			Transactions: []crypto.Hash{crypto.Blake3Hash([]byte("transaction"))},
+			Timestamp:    123,
+		},
+		TopologicalOrder: 42,
+	}
+	snap.Hash = snap.PayloadHash()
+	other := crypto.Blake3Hash([]byte("another snapshot"))
+	payload := snap.VersionedMarshal()
+	matching := fmt.Sprintf(`{"hex":"%x","hash":%q,"topology":42}`, payload, snap.Hash)
+	mismatched := fmt.Sprintf(`{"hex":"%x","hash":%q}`, payload, other)
+	for _, tc := range []struct {
+		name     string
+		request  string
+		response string
+		wantErr  bool
+	}{
+		{"matching", strings.ToUpper(snap.Hash.String()), matching, false},
+		{"hex only", snap.Hash.String(), fmt.Sprintf(`{"hex":"%x"}`, payload), false},
+		{"wrong payload", other.String(), mismatched, true},
+		{"wrong response hash", snap.Hash.String(), mismatched, true},
+		{"missing encoded topology", snap.Hash.String(), fmt.Sprintf(`{"hex":"%x"}`, payload[:len(payload)-8]), true},
+		{"wrong response topology", snap.Hash.String(), fmt.Sprintf(`{"hex":"%x","topology":0}`, payload), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useRPCResponse(t, func(string) string { return `{"data":` + tc.response + `}` })
+			got, err := GetSnapshot("http://rpc/", tc.request)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, snap, got)
+		})
+	}
+	t.Run("genesis topology zero", func(t *testing.T) {
+		genesis := *snap
+		genesis.TopologicalOrder = 0
+		useRPCResponse(t, func(string) string {
+			return fmt.Sprintf(`{"data":{"hex":"%x","topology":0}}`, genesis.VersionedMarshal())
+		})
+		got, err := GetSnapshot("http://rpc/", genesis.Hash.String())
+		require.NoError(t, err)
+		require.Equal(t, &genesis, got)
+	})
+	t.Run("missing", func(t *testing.T) {
+		useRPCResponse(t, func(string) string { return `{"data":null}` })
+		got, err := GetSnapshot("http://rpc/", snap.Hash.String())
+		require.NoError(t, err)
+		require.Nil(t, got)
+	})
+	t.Run("invalid request hash", func(t *testing.T) {
+		got, err := GetSnapshot("", "invalid")
+		require.ErrorContains(t, err, "invalid snapshot hash")
+		require.Nil(t, got)
+	})
 }
 
 func TestGetDepositTransactionBeforeAndAfterFinalization(t *testing.T) {

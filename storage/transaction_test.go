@@ -335,7 +335,7 @@ func TestTransaction(t *testing.T) {
 	require.Equal(cs.PayloadHash(), snapshots[len(snapshots)-1].PayloadHash())
 
 	tx := common.NewTransactionV5(common.XINAssetId)
-	tx.AddUniversalMintInput(0, common.Zero)
+	tx.AddUniversalMintInput(0, common.Integer{})
 	tx.References = cs.Transactions
 	ver = tx.AsVersioned()
 	ncs := &common.Snapshot{

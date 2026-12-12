@@ -15,7 +15,7 @@ import (
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/config"
 	"github.com/MixinNetwork/mixin/crypto"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +29,6 @@ func TestMapAndMetricHelpers(t *testing.T) {
 	key := []byte("snapshot-key")
 	require.False(confirm.contains(key, time.Second))
 	confirm.store(key, time.Now())
-	cache.Wait()
 	require.True(confirm.contains(key, time.Second))
 	require.False(confirm.contains(key, -time.Second))
 	require.Panics(func() {
@@ -415,7 +414,6 @@ func TestP2PMessageAndPeerEdgeCases(t *testing.T) {
 	require.Nil(err)
 	cachedKey := []byte("edge-cached")
 	sender.snapshotsCaches.store(cachedKey, time.Now())
-	sender.snapshotsCaches.cache.Wait()
 	err = sender.sendToPeer(target, PeerMessageTypePing, cachedKey, []byte("noop"), MsgPriorityNormal)
 	require.Nil(err)
 	require.Nil(NewPeer(handle, crypto.Blake3Hash([]byte("no-remote")), "127.0.0.1:0", true).GetRemoteRelayers(target))
@@ -496,7 +494,6 @@ func TestHandlePeerMessageDispatch(t *testing.T) {
 		SnapshotHash: snap.PayloadHash(),
 	})
 	require.Nil(err)
-	me.snapshotsCaches.cache.Wait()
 	snapHash := snap.PayloadHash()
 	confirmKey := append(peerID[:], snapHash[:]...)
 	confirmKey = append(confirmKey, 'S', 'C', 'O')
@@ -721,7 +718,6 @@ func TestSendMessageHelpers(t *testing.T) {
 	require.Nil(err)
 
 	me.ConfirmSnapshotForPeer(target, snapshot.Hash)
-	me.snapshotsCaches.cache.Wait()
 	require.True(me.hasSnapshotFinalization(target, snapshot.Hash))
 	err = me.SendSnapshotFinalizationMessage(target, snapshot)
 	require.Nil(err)
@@ -750,7 +746,6 @@ func TestPeerLoopAndSyncHelpers(t *testing.T) {
 
 	cachedKey := []byte("cached")
 	me.snapshotsCaches.store(cachedKey, time.Now())
-	me.snapshotsCaches.cache.Wait()
 
 	ring := make(chan *ChanMsg, 4)
 	ring <- &ChanMsg{key: cachedKey, data: []byte("skip")}
@@ -787,7 +782,6 @@ func TestPeerLoopAndSyncHelpers(t *testing.T) {
 	msg, err := me.loopSendingStream(peer, streamClient)
 	require.Nil(msg)
 	require.ErrorContains(err, "PEER DONE")
-	me.snapshotsCaches.cache.Wait()
 	require.True(me.snapshotsCaches.contains([]byte("stream-key"), time.Hour))
 	require.Len(streamClient.sent, 2)
 
@@ -899,7 +893,6 @@ func TestPeerLoopAndSyncHelpers(t *testing.T) {
 	confirmed := crypto.Blake3Hash([]byte("already-confirmed-sync"))
 	handle.finalizedTxs = []crypto.Hash{confirmed}
 	me5.ConfirmSnapshotForPeer(peer5.IdForNetwork, s1.Hash)
-	me5.snapshotsCaches.cache.Wait()
 	require.NoError(me5.sendSnapshotFinalizationForSync(peer5.IdForNetwork, s1))
 	require.Equal([]crypto.Hash{confirmed}, handle.finalizedTxs)
 
@@ -1107,7 +1100,7 @@ func TestSyncToNeighborLoop(t *testing.T) {
 
 type p2pStubHandle struct {
 	mu    sync.RWMutex
-	cache *ristretto.Cache[[]byte, any]
+	cache *util.CacheStore
 	key   crypto.Key
 
 	authToken *AuthToken
@@ -1164,7 +1157,7 @@ func newP2PStubHandle(t *testing.T) *p2pStubHandle {
 	}
 }
 
-func (h *p2pStubHandle) GetCacheStore() *ristretto.Cache[[]byte, any] {
+func (h *p2pStubHandle) GetCacheStore() *util.CacheStore {
 	return h.cache
 }
 
@@ -1299,14 +1292,10 @@ func (h *p2pStubHandle) CosiQueueExternalPreCommitments(_ crypto.Hash, commitmen
 	return nil
 }
 
-func newP2PTestCache(t *testing.T) *ristretto.Cache[[]byte, any] {
+func newP2PTestCache(t *testing.T) *util.CacheStore {
 	t.Helper()
 
-	cache, err := ristretto.NewCache(&ristretto.Config[[]byte, any]{
-		NumCounters: 1e4,
-		MaxCost:     1 << 20,
-		BufferItems: 64,
-	})
+	cache, err := util.NewCacheStore(1 << 20)
 	require.NoError(t, err)
 	return cache
 }

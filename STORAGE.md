@@ -25,7 +25,7 @@ This will respond the extra data of the transaction `TX-HASH`. For now the `Cont
 If the extra is a JSON dictionary, it's possible to query each field at the first level:
 
 ```
-GET https://kernel.mixin.dev/objectx/TX-HASH/FIELD
+GET https://kernel.mixin.dev/objects/TX-HASH/FIELD
 ```
 
 If the field data is a valid data URI scheme, then the parsed media type value, e.g. `image/webp`, will be used to set the HTTP response `Content-Type` header.

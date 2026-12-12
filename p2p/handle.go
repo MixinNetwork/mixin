@@ -10,7 +10,7 @@ import (
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/mixin/logger"
-	"github.com/dgraph-io/ristretto/v2"
+	"github.com/MixinNetwork/mixin/util"
 )
 
 const (
@@ -72,7 +72,7 @@ type AuthToken struct {
 }
 
 type SyncHandle interface {
-	GetCacheStore() *ristretto.Cache[[]byte, any]
+	GetCacheStore() *util.CacheStore
 	SignData(data []byte) crypto.Signature
 	VerifyConsensusPeerSignature(peerId crypto.Hash, unsigned []byte, sig *crypto.Signature) bool
 	BuildAuthenticationMessage(relayerId crypto.Hash) []byte
