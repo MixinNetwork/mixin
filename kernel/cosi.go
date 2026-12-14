@@ -31,7 +31,9 @@ const (
 const (
 	cosiPrecommitmentBatch    = 64
 	cosiPrecommitmentCooldown = 250 * time.Millisecond
-	cosiUnusedNonceLimit      = 1024
+	cosiUsedNonceLimit        = 1024 * 128
+	cosiUnusedNonceLimit      = 1024 * 16
+	cosiSeenCommitmentsLimit  = 1024 * 1024
 )
 
 type CosiAction struct {
@@ -1139,19 +1141,18 @@ func (chain *Chain) cosiPopCommitment(peerId crypto.Hash) *crypto.CosiCommitment
 // Remember pairs on receipt so a delayed copy of a replaced list cannot
 // restore its unused tail after the verifier has discarded those nonces.
 func (chain *Chain) rememberCosiCommitment(commitment crypto.CosiCommitment) bool {
-	const maximumRetainedCommitments = 1024 * 1024
-	if chain.UsedCommitments == nil {
-		chain.UsedCommitments = make(map[crypto.CosiCommitment]bool)
+	if chain.seenCommitments == nil {
+		chain.seenCommitments = make(map[crypto.CosiCommitment]bool)
 	}
-	if chain.UsedCommitments[commitment] {
+	if chain.seenCommitments[commitment] {
 		return false
 	}
-	chain.UsedCommitments[commitment] = true
-	chain.usedCommitmentsOrder = append(chain.usedCommitmentsOrder, commitment)
-	if len(chain.usedCommitmentsOrder) > maximumRetainedCommitments {
-		oldest := chain.usedCommitmentsOrder[0]
-		chain.usedCommitmentsOrder = chain.usedCommitmentsOrder[1:]
-		delete(chain.UsedCommitments, oldest)
+	chain.seenCommitments[commitment] = true
+	chain.seenCommitmentsOrder = append(chain.seenCommitmentsOrder, commitment)
+	if len(chain.seenCommitmentsOrder) > cosiSeenCommitmentsLimit {
+		oldest := chain.seenCommitmentsOrder[0]
+		chain.seenCommitmentsOrder = chain.seenCommitmentsOrder[1:]
+		delete(chain.seenCommitments, oldest)
 	}
 	return true
 }
@@ -1173,7 +1174,7 @@ func (chain *Chain) cosiAddCommitments(m *CosiAction) error {
 		}
 	}
 	logger.Verbosef("cosiAddCommitments(%s, %d) => %d %d",
-		m.PeerId, len(m.Commitments), len(commitments), len(chain.UsedCommitments))
+		m.PeerId, len(m.Commitments), len(commitments), len(chain.seenCommitments))
 	if len(commitments) > 0 {
 		chain.CosiCommunicatedAt[m.PeerId] = clock.Now()
 		chain.CosiCommitments[m.PeerId] = commitments
@@ -1225,7 +1226,6 @@ func (chain *Chain) retainUnusedCosiNonces() {
 }
 
 func (chain *Chain) retainUsedCosiNonce(snapshot crypto.Hash, nonce *crypto.CosiNonce) {
-	const maximumRetainedNonces = 1024 * 128
 	if chain.UsedRandoms == nil {
 		chain.UsedRandoms = make(map[crypto.Hash]*crypto.CosiNonce)
 	}
@@ -1233,7 +1233,7 @@ func (chain *Chain) retainUsedCosiNonce(snapshot crypto.Hash, nonce *crypto.Cosi
 		chain.usedRandomsOrder = append(chain.usedRandomsOrder, snapshot)
 	}
 	chain.UsedRandoms[snapshot] = nonce
-	if len(chain.usedRandomsOrder) <= maximumRetainedNonces {
+	if len(chain.usedRandomsOrder) <= cosiUsedNonceLimit {
 		return
 	}
 	oldest := chain.usedRandomsOrder[0]

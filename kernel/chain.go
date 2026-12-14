@@ -64,8 +64,8 @@ type Chain struct {
 	UsedRandoms          map[crypto.Hash]*crypto.CosiNonce
 	usedRandomsOrder     []crypto.Hash
 	CosiCommitments      map[crypto.Hash][]*crypto.CosiCommitment
-	UsedCommitments      map[crypto.CosiCommitment]bool
-	usedCommitmentsOrder []crypto.CosiCommitment
+	seenCommitments      map[crypto.CosiCommitment]bool
+	seenCommitmentsOrder []crypto.CosiCommitment
 	CommitmentsSentTime  time.Time
 	CosiCommunicatedAt   map[crypto.Hash]time.Time
 
@@ -99,7 +99,7 @@ func (node *Node) buildChain(chainId crypto.Hash) *Chain {
 		CosiRandoms:        make(map[crypto.CosiCommitment]*crypto.CosiNonce),
 		UsedRandoms:        make(map[crypto.Hash]*crypto.CosiNonce),
 		CosiCommitments:    make(map[crypto.Hash][]*crypto.CosiCommitment),
-		UsedCommitments:    make(map[crypto.CosiCommitment]bool),
+		seenCommitments:    make(map[crypto.CosiCommitment]bool),
 		CosiCommunicatedAt: make(map[crypto.Hash]time.Time),
 		CosiAggregators:    make(map[crypto.Hash]*CosiAggregator),
 		CosiVerifiers:      make(map[crypto.Hash]*CosiVerifier),
