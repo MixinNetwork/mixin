@@ -13,31 +13,32 @@ import (
 
 func TestDepositCapacityForNewAndExistingAssets(t *testing.T) {
 	account := deterministicAddress(41)
+	capacity := GetAssetCapacity(BitcoinAssetId)
+	oneBTC := NewInteger(1)
+	satoshi := NewIntegerFromString("0.00000001")
 	for _, test := range []struct {
 		name     string
 		existing bool
-		balance  uint64
-		amount   string
+		amount   Integer
 		wantErr  bool
 	}{
-		{name: "first below capacity", amount: "2299.99999999"},
-		{name: "first at capacity", amount: "2300"},
-		{name: "first above capacity", amount: "2301", wantErr: true},
-		{name: "existing below capacity", existing: true, balance: 2299, amount: "0.99999999"},
-		{name: "existing at capacity", existing: true, balance: 2299, amount: "1"},
-		{name: "existing above capacity", existing: true, balance: 2299, amount: "2", wantErr: true},
+		{name: "first below capacity", amount: capacity.Sub(satoshi)},
+		{name: "first at capacity", amount: capacity},
+		{name: "first above capacity", amount: capacity.Add(satoshi), wantErr: true},
+		{name: "existing below capacity", existing: true, amount: oneBTC.Sub(satoshi)},
+		{name: "existing at capacity", existing: true, amount: oneBTC},
+		{name: "existing above capacity", existing: true, amount: oneBTC.Add(satoshi), wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := &campaignStore{
-				balance:   NewInteger(test.balance),
 				custodian: &CustodianUpdateRequest{Custodian: &account},
 			}
-			amount := NewIntegerFromString(test.amount)
 			tx := NewTransactionV5(BitcoinAssetId)
-			tx.AddDepositInput(&DepositData{Chain: BitcoinAssetId, AssetKey: "btc", Transaction: test.name, Amount: amount})
-			tx.AddScriptOutput([]*Address{&account}, NewThresholdScript(1), amount, bytes.Repeat([]byte{42}, 64))
+			tx.AddDepositInput(&DepositData{Chain: BitcoinAssetId, AssetKey: "btc", Transaction: test.name, Amount: test.amount})
+			tx.AddScriptOutput([]*Address{&account}, NewThresholdScript(1), test.amount, bytes.Repeat([]byte{42}, 64))
 			if test.existing {
 				store.asset = tx.DepositData().Asset()
+				store.balance = capacity.Sub(oneBTC)
 			}
 			ver := tx.AsVersioned()
 			require.NoError(t, ver.SignRaw(account.PrivateSpendKey))

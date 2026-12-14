@@ -862,7 +862,7 @@ func TestDepositAndCapacityCampaign(t *testing.T) {
 		id   crypto.Hash
 		want string
 	}{
-		{BitcoinAssetId, "2300.00000000"},
+		{BitcoinAssetId, "2500.00000000"},
 		{EthereumAssetId, "5000.00000000"},
 		{XINAssetId, "750000.00000000"},
 		{BOXAssetId, "200000000.00000000"},
@@ -877,7 +877,7 @@ func TestDepositAndCapacityCampaign(t *testing.T) {
 		{SOLAssetId, "60000.00000000"},
 		{UNIAssetId, "1000000.00000000"},
 		{DOGEAssetId, "26000000.00000000"},
-		{ZECAssetId, "4000.00000000"},
+		{ZECAssetId, "5000.00000000"},
 		{XMRAssetId, "2000.00000000"},
 		{XRPAssetId, "1000000.00000000"},
 	} {

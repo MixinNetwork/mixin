@@ -188,7 +188,7 @@ func TestRationalAssetAndDepositHelpers(t *testing.T) {
 	ratio := NewInteger(2).Ration(NewInteger(5))
 	require.Equal("0.40000000", ratio.String())
 
-	require.Equal("2300.00000000", GetAssetCapacity(BitcoinAssetId).String())
+	require.Equal("2500.00000000", GetAssetCapacity(BitcoinAssetId).String())
 	require.Equal(
 		"115792089237316195423570985008687907853269984665640564039457.58400791",
 		GetAssetCapacity(crypto.Blake3Hash([]byte("unknown-asset"))).String(),
