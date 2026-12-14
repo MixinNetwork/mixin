@@ -72,8 +72,8 @@ func TestTransactionFinalizationAndOutputBranches(t *testing.T) {
 			}
 			require.NoError(t, writeTransaction(txn, ver))
 			require.NoError(t, writeTransaction(txn, ver))
-			require.NoError(t, finalizeTransaction(txn, ver, snap))
-			require.NoError(t, finalizeTransaction(txn, ver, snap))
+			require.NoError(t, finalizeTransaction(txn, ver, snap.PayloadHash(), snap.Timestamp))
+			require.NoError(t, finalizeTransaction(txn, ver, snap.PayloadHash(), snap.Timestamp))
 			return nil
 		})
 		require.NoError(t, err)
@@ -97,7 +97,7 @@ func TestTransactionFinalizationAndOutputBranches(t *testing.T) {
 			if err := writeAssetInfo(txn, assetID, &common.Asset{Chain: common.BitcoinAssetId, AssetKey: "different"}); err != nil {
 				return err
 			}
-			return finalizeTransaction(txn, ver, snap)
+			return finalizeTransaction(txn, ver, snap.PayloadHash(), snap.Timestamp)
 		})
 		require.ErrorContains(t, err, "invalid asset info")
 	})

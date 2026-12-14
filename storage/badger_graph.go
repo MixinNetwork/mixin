@@ -246,13 +246,6 @@ func (s *BadgerStore) WriteSnapshot(snap *common.SnapshotWithTopologicalOrder, s
 			return err
 		}
 		for _, txh := range snap.Transactions {
-			ver, err := readTransaction(txn, txh)
-			if err != nil {
-				return err
-			}
-			if ver == nil {
-				panic("snapshot transaction not exist")
-			}
 			key = graphUniqueKey(snap.NodeId, txh)
 			_, err = txn.Get(key)
 			if err == nil {
@@ -276,13 +269,17 @@ func (s *BadgerStore) WriteSnapshot(snap *common.SnapshotWithTopologicalOrder, s
 }
 
 func writeSnapshot(txn *badger.Txn, snap *common.SnapshotWithTopologicalOrder) error {
+	hash := snap.PayloadHash()
 	for _, txh := range snap.Transactions {
 		ver, err := readTransaction(txn, txh)
 		if err != nil {
 			return err
 		}
+		if ver == nil {
+			panic("snapshot transaction not exist")
+		}
 
-		err = finalizeTransaction(txn, ver, snap)
+		err = finalizeTransaction(txn, ver, hash, snap.Timestamp)
 		if err != nil {
 			return err
 		}
@@ -294,7 +291,7 @@ func writeSnapshot(txn *badger.Txn, snap *common.SnapshotWithTopologicalOrder) e
 		}
 	}
 
-	key := graphSnapshotKey(snap.NodeId, snap.RoundNumber, snap.PayloadHash())
+	key := graphSnapshotKey(snap.NodeId, snap.RoundNumber, hash)
 	val := snap.VersionedMarshal()
 	err := txn.Set(key, val)
 	if err != nil {

@@ -131,7 +131,7 @@ func TestStorageTransactionSizeErrors(t *testing.T) {
 		defer txn.Discard()
 		tx := common.NewTransactionV5(common.XINAssetId).AsVersioned()
 		snap := snapshotWithTopoForTx(crypto.Blake3Hash([]byte("limited finalization")), 0, 1, 1, tx)
-		require.ErrorIs(t, finalizeTransaction(txn, tx, snap), badger.ErrTxnTooBig)
+		require.ErrorIs(t, finalizeTransaction(txn, tx, snap.PayloadHash(), snap.Timestamp), badger.ErrTxnTooBig)
 	})
 
 	t.Run("new round link", func(t *testing.T) {

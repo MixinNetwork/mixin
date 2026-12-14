@@ -283,7 +283,7 @@ func writeTransaction(txn *badger.Txn, ver *common.VersionedTransaction) error {
 	return txn.Set(key, val)
 }
 
-func finalizeTransaction(txn *badger.Txn, ver *common.VersionedTransaction, snap *common.SnapshotWithTopologicalOrder) error {
+func finalizeTransaction(txn *badger.Txn, ver *common.VersionedTransaction, snapHash crypto.Hash, timestamp uint64) error {
 	key := graphFinalizationKey(ver.PayloadHash())
 	_, err := txn.Get(key)
 	if err == nil {
@@ -291,7 +291,6 @@ func finalizeTransaction(txn *badger.Txn, ver *common.VersionedTransaction, snap
 	} else if err != badger.ErrKeyNotFound {
 		return err
 	}
-	snapHash := snap.PayloadHash()
 	err = txn.Set(key, snapHash[:])
 	if err != nil {
 		return err
@@ -306,7 +305,7 @@ func finalizeTransaction(txn *badger.Txn, ver *common.VersionedTransaction, snap
 
 	genesis := len(ver.Inputs[0].Genesis) > 0
 	for _, utxo := range ver.UnspentOutputs() {
-		err := writeUTXO(txn, utxo, ver, snap.Timestamp, genesis)
+		err := writeUTXO(txn, utxo, ver, timestamp, genesis)
 		if err != nil {
 			return err
 		}

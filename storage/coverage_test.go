@@ -947,7 +947,7 @@ func TestTransactionWithdrawalAndConsensusEdges(t *testing.T) {
 
 		err = writeTransaction(txn, depositVer)
 		require.Nil(err)
-		err = finalizeTransaction(txn, depositVer, depositSnap)
+		err = finalizeTransaction(txn, depositVer, depositSnap.PayloadHash(), depositSnap.Timestamp)
 		require.Nil(err)
 
 		err = writeTransaction(txn, mintVer)

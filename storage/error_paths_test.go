@@ -77,7 +77,7 @@ func TestStorageHelpersPropagateDiscardedTransactionErrors(t *testing.T) {
 	requireDiscarded(err)
 	requireDiscarded(pruneTransaction(discarded(store.snapshotsDB, true), id))
 	requireDiscarded(writeTransaction(discarded(store.snapshotsDB, true), ver))
-	requireDiscarded(finalizeTransaction(discarded(store.snapshotsDB, true), ver, snap))
+	requireDiscarded(finalizeTransaction(discarded(store.snapshotsDB, true), ver, snap.PayloadHash(), snap.Timestamp))
 	requireDiscarded(writeUTXO(discarded(store.snapshotsDB, true), utxo, ver, 1, false))
 
 	_, err = store.readUTXOLock(discarded(store.snapshotsDB, false), id, 0)
