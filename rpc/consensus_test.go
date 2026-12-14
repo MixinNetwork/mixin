@@ -37,11 +37,35 @@ var (
 type txLatencyObserver struct {
 	tracked   sync.Map // crypto.Hash -> struct{}
 	sendTimes sync.Map // crypto.Hash -> time.Time immediately before the first RPC attempt
+	persisted sync.Map // crypto.Hash -> time.Duration until WriteSnapshot succeeds on the selected node
 	latencies sync.Map // crypto.Hash -> time.Duration until snapshot visibility on the selected node
 	observing sync.Map // crypto.Hash -> struct{}, deduplicates retry observers
 	maxSweep  atomic.Int64
 	stop      chan struct{}
 	wg        sync.WaitGroup
+}
+
+// Observe the same node as the RPC poller, with no polling interval in the
+// persistence measurement. Keep both boundaries so RPC delays stay visible.
+type observedSnapshotStore struct {
+	storage.Store
+	observer *txLatencyObserver
+	index    int
+}
+
+func (s *observedSnapshotStore) WriteSnapshot(snap *common.SnapshotWithTopologicalOrder, signers []crypto.Hash) error {
+	if err := s.Store.WriteSnapshot(snap, signers); err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, h := range snap.Transactions {
+		if int(h[0])%NODES == s.index {
+			if at, ok := s.observer.sendTimes.Load(h); ok {
+				s.observer.persisted.LoadOrStore(h, now.Sub(at.(time.Time)))
+			}
+		}
+	}
+	return nil
 }
 
 // txObserver is assigned once per testConsensus run by the main test
@@ -74,6 +98,7 @@ func (o *txLatencyObserver) finish(vers []*common.VersionedTransaction) {
 		hash := ver.PayloadHash()
 		o.tracked.Delete(hash)
 		o.sendTimes.Delete(hash)
+		o.persisted.Delete(hash)
 		o.latencies.Delete(hash)
 		o.observing.Delete(hash)
 	}
@@ -148,7 +173,8 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 		if i == 0 {
 			kernel.TestMockDiff(time.Until(epoch))
 		}
-		node, err := kernel.SetupNode(custom, store, cache, gns)
+		observed := &observedSnapshotStore{Store: store, observer: txObserver, index: i}
+		node, err := kernel.SetupNode(custom, observed, cache, gns)
 		require.Nil(err)
 		require.NotNil(node)
 		instances = append(instances, node)
@@ -1116,6 +1142,7 @@ func testLogTxToSnapshotLatency(t *testing.T, label string, vers []*common.Versi
 	})
 	hashes = slices.Compact(hashes)
 	observed := obs.waitFor(hashes, testStateSyncTimeout)
+	testLogLatencySamples(t, label, hashes, &obs.persisted, "rpc-send->selected-node-persist", "")
 	if observed != len(hashes) {
 		t.Logf("TX TO SNAPSHOT LATENCY %s incomplete samples=%d/%d; percentiles omitted (poll=%s max-sweep=%s)",
 			label, observed, len(hashes), txLatencyPollInterval, time.Duration(obs.maxSweep.Load()))
@@ -1123,15 +1150,21 @@ func testLogTxToSnapshotLatency(t *testing.T, label string, vers []*common.Versi
 		return
 	}
 
+	poll := fmt.Sprintf(" poll=%s max-sweep=%s", txLatencyPollInterval, time.Duration(obs.maxSweep.Load()))
+	testLogLatencySamples(t, label, hashes, &obs.latencies, "rpc-send->selected-node-snapshot-visible", poll)
+	t.Logf("KERNEL SIDE %s %s", label, kernel.TxSnapshotLatencySummary())
+}
+
+func testLogLatencySamples(t *testing.T, label string, hashes []crypto.Hash, samples *sync.Map, boundary, details string) {
+	t.Helper()
 	ds := make([]time.Duration, 0, len(hashes))
 	for _, hash := range hashes {
-		if d, ok := obs.latencies.Load(hash); ok {
+		if d, ok := samples.Load(hash); ok {
 			ds = append(ds, d.(time.Duration))
 		}
 	}
-	if len(ds) == 0 {
-		t.Logf("TX TO SNAPSHOT LATENCY %s no samples", label)
-		t.Logf("KERNEL SIDE %s %s", label, kernel.TxSnapshotLatencySummary())
+	if len(ds) == 0 || len(ds) != len(hashes) {
+		t.Logf("TX TO SNAPSHOT LATENCY %s boundary=%s incomplete samples=%d/%d%s", label, boundary, len(ds), len(hashes), details)
 		return
 	}
 	slices.Sort(ds)
@@ -1144,10 +1177,8 @@ func testLogTxToSnapshotLatency(t *testing.T, label string, vers []*common.Versi
 		idx = max(idx, 1)
 		return ds[idx-1]
 	}
-	t.Logf("TX TO SNAPSHOT LATENCY %s boundary=rpc-send->selected-node-snapshot-visible samples=%d min=%s p50=%s p90=%s p99=%s max=%s avg=%s poll=%s max-sweep=%s",
-		label, len(ds), ds[0], pct(50), pct(90), pct(99), ds[len(ds)-1], sum/time.Duration(len(ds)),
-		txLatencyPollInterval, time.Duration(obs.maxSweep.Load()))
-	t.Logf("KERNEL SIDE %s %s", label, kernel.TxSnapshotLatencySummary())
+	t.Logf("TX TO SNAPSHOT LATENCY %s boundary=%s samples=%d min=%s p50=%s p90=%s p99=%s max=%s avg=%s%s",
+		label, boundary, len(ds), ds[0], pct(50), pct(90), pct(99), ds[len(ds)-1], sum/time.Duration(len(ds)), details)
 }
 
 func testVersionedTransactionHashes(vers []*common.VersionedTransaction) []crypto.Hash {

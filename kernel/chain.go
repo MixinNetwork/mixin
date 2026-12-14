@@ -23,10 +23,9 @@ const (
 )
 
 type PeerSnapshot struct {
-	Snapshot  *common.Snapshot
-	peers     []crypto.Hash
-	filter    map[crypto.Hash]bool
-	finalized bool
+	Snapshot *common.Snapshot
+	peers    []crypto.Hash
+	filter   map[crypto.Hash]bool
 }
 
 type ChainRound struct {
@@ -35,6 +34,7 @@ type ChainRound struct {
 	Timestamp uint64
 	Snapshots [FinalPoolRoundSizeLimit]*PeerSnapshot
 	index     map[crypto.Hash]int
+	pending   []*PeerSnapshot
 }
 
 type ChainState struct {
@@ -54,9 +54,11 @@ type Chain struct {
 
 	State *ChainState
 
-	graphSnapshot atomic.Pointer[chainGraphSnapshot]
+	graphSnapshot   atomic.Pointer[chainGraphSnapshot]
+	proposalReserve atomic.Uint64
 
 	CosiRandoms          map[crypto.CosiCommitment]*crypto.CosiNonce
+	previousCosiRandoms  map[crypto.CosiCommitment]*crypto.CosiNonce
 	UsedRandoms          map[crypto.Hash]*crypto.CosiNonce
 	usedRandomsOrder     []crypto.Hash
 	CosiCommitments      map[crypto.Hash][]*crypto.CosiCommitment
@@ -76,9 +78,9 @@ type Chain struct {
 	finalActionsRing ActionBuffer
 	cosiWake         chan struct{}
 	finalPoolDirty   atomic.Bool
+	pendingFinals    atomic.Uint32
 	lastFinalCheck   time.Time
 	plc              chan struct{}
-	clc              chan struct{}
 	wlc              chan struct{}
 	slc              chan struct{}
 	running          atomic.Bool
@@ -104,7 +106,6 @@ func (node *Node) buildChain(chainId crypto.Hash) *Chain {
 		finalActionsRing:   make(chan *CosiAction, FinalPoolSlotsLimit),
 		cosiWake:           make(chan struct{}, 1),
 		plc:                make(chan struct{}),
-		clc:                make(chan struct{}),
 		wlc:                make(chan struct{}),
 		slc:                make(chan struct{}),
 	}
@@ -152,7 +153,6 @@ func (chain *Chain) bootLoops() {
 	go chain.AggregateMintWork()
 	go chain.AggregateRoundSpace()
 	go chain.QueuePollSnapshots()
-	go chain.ConsumeFinalActions()
 }
 
 func (chain *Chain) waitOrDone(wait time.Duration) {
@@ -242,7 +242,6 @@ func (chain *Chain) Teardown() {
 	if !started {
 		return
 	}
-	<-chain.clc
 	<-chain.plc
 	<-chain.wlc
 	<-chain.slc
@@ -302,14 +301,14 @@ func (chain *Chain) QueuePollSnapshots() {
 	logger.Printf("QueuePollSnapshots(%s)\n", chain.ChainId)
 	defer close(chain.plc)
 
+	var deferred *CosiAction
 	for chain.running.Load() {
 		var cache int
-		// A newly appended final snapshot is processed immediately, while
-		// retries of snapshots still waiting for their transactions keep
-		// the previous 100ms poll cadence.
-		checkFinals := chain.finalPoolDirty.Load() || clock.Now().Sub(chain.lastFinalCheck) >= 100*time.Millisecond
+		deferred = chain.consumeFinalActions(deferred)
+		// New snapshots, transaction bodies and round changes signal an
+		// immediate check. The timer covers missing or reordered messages.
+		checkFinals := chain.finalPoolDirty.Swap(false) || clock.Now().Sub(chain.lastFinalCheck) >= 100*time.Millisecond
 		if checkFinals {
-			chain.finalPoolDirty.Store(false)
 			chain.lastFinalCheck = clock.Now()
 		}
 		for i := range 2 {
@@ -329,38 +328,23 @@ func (chain *Chain) QueuePollSnapshots() {
 			}
 			logger.Debugf("QueuePollSnapshots final round good %s %d %d %d\n",
 				chain.ChainId, chain.FinalIndex, round.Number, round.Size)
-			for j := range round.Size {
-				ps := round.Snapshots[j]
-				logger.Debugf("QueuePollSnapshots final snapshot %s %d %s %t %d\n",
-					chain.ChainId, chain.FinalIndex, ps.Snapshot.Hash, ps.finalized, len(ps.peers))
-				if ps.finalized {
-					continue
-				}
-				for _, pid := range ps.peers {
-					finalized, err := chain.cosiHook(&CosiAction{
-						PeerId:   pid,
-						Action:   CosiActionFinalization,
-						Snapshot: ps.Snapshot,
-					})
-					if err != nil {
-						panic(err)
-					}
-					ps.finalized = finalized
-					if ps.finalized {
-						break
-					}
-				}
-				if i != 0 {
-					break
-				}
+			// Try one snapshot to advance into the next round before
+			// processing the remaining snapshots in that round.
+			count := len(round.pending)
+			if i != 0 {
+				count = min(count, 1)
 			}
+			chain.processPendingFinals(round, count)
 			logger.Debugf("QueuePollSnapshots final round done %s %d %d %d\n",
 				chain.ChainId, chain.FinalIndex, round.Number, round.Size)
 		}
 
 		logger.Debugf("QueuePollSnapshots cache pool begin %s when final %d %d\n",
 			chain.ChainId, chain.FinalIndex, chain.FinalCount)
-		for {
+		// Process only the actions already waiting. A deferred action goes
+		// back on this same channel and cannot make progress until a new
+		// round, a peer message or the retry timer wakes us.
+		for range len(chain.CachePool) {
 			logger.Debugf("QueuePollSnapshots cache pool step %s from %d when final %d %d\n",
 				chain.ChainId, cache, chain.FinalIndex, chain.FinalCount)
 			m := chain.CachePool.Poll()
@@ -378,15 +362,11 @@ func (chain *Chain) QueuePollSnapshots() {
 			cache++
 			logger.Debugf("QueuePollSnapshots cache pool step %s to %d when final %d %d\n",
 				chain.ChainId, cache, chain.FinalIndex, chain.FinalCount)
-			if cache > 256 {
-				logger.Verbosef("QueuePollSnapshots(%s) break at %d when final %d %d\n",
-					chain.ChainId, cache, chain.FinalIndex, chain.FinalCount)
-				break
-			}
 		}
 		logger.Debugf("QueuePollSnapshots cache pool end %s when final %d %d\n",
 			chain.ChainId, chain.FinalIndex, chain.FinalCount)
 		chain.expireCosiAggregators(clock.NowUnixNano())
+		chain.publishPendingFinals()
 
 		chain.waitCosiLoop(100 * time.Millisecond)
 	}
@@ -394,37 +374,72 @@ func (chain *Chain) QueuePollSnapshots() {
 
 func (chain *Chain) StepForward() {
 	logger.Debugf("graph chain StepForward(%d, %d)\n", chain.FinalIndex, chain.FinalCount)
+	chain.proposalReserve.Store(0)
 	chain.FinalIndex = (chain.FinalIndex + 1) % FinalPoolSlotsLimit
 	chain.FinalCount = chain.FinalCount + 1
 }
 
-func (chain *Chain) ConsumeFinalActions() {
-	logger.Printf("ConsumeFinalActions(%s)\n", chain.ChainId)
-	defer close(chain.clc)
-
-	for chain.running.Load() {
-		var ps *CosiAction
-		select {
-		case <-chain.node.done:
-			chain.running.Store(false)
-			return
-		case ps = <-chain.finalActionsRing:
-		}
+// The chain loop owns both the final pool and its round cursor. Drain a
+// bounded set before checking finals so arrivals cannot starve votes.
+func (chain *Chain) consumeFinalActions(ps *CosiAction) *CosiAction {
+	limit := len(chain.finalActionsRing)
+	if ps != nil {
+		limit++
+	}
+	for range limit {
 		if ps == nil {
+			ps = chain.finalActionsRing.Poll()
+		}
+		retry, err := chain.appendFinalSnapshot(ps.PeerId, ps.Snapshot)
+		if err != nil {
+			panic(err)
+		}
+		if retry {
+			return ps
+		}
+		ps = nil
+	}
+	return nil
+}
+
+// Keep the round index for deduplication, but only revisit snapshots
+// that still need a transaction body or a reference.
+func (chain *Chain) processPendingFinals(round *ChainRound, count int) {
+	pending := round.pending[:0]
+	for _, ps := range round.pending[:count] {
+		if cs := chain.State; cs != nil && cs.CacheRound.index.Check(ps.Snapshot.Hash) {
+			// The local aggregator finished while this snapshot was queued.
 			continue
 		}
-		logger.Debugf("ConsumeFinalActions(%s) %s\n", chain.ChainId, ps.Snapshot.Hash)
-		for chain.running.Load() {
-			retry, err := chain.appendFinalSnapshot(ps.PeerId, ps.Snapshot)
+		var finalized bool
+		for _, pid := range ps.peers {
+			var err error
+			finalized, err = chain.cosiHook(&CosiAction{
+				PeerId:   pid,
+				Action:   CosiActionFinalization,
+				Snapshot: ps.Snapshot,
+			})
 			if err != nil {
 				panic(err)
-			} else if retry {
-				chain.waitOrDone(time.Second)
-			} else {
+			}
+			if finalized {
 				break
 			}
 		}
+		if !finalized {
+			pending = append(pending, ps)
+		}
 	}
+	round.pending = append(pending, round.pending[count:]...)
+}
+
+func (chain *Chain) publishPendingFinals() {
+	round := chain.FinalPool[chain.FinalIndex]
+	if round == nil || (chain.State != nil && round.Number != chain.State.CacheRound.Number) {
+		chain.pendingFinals.Store(0)
+		return
+	}
+	chain.pendingFinals.Store(uint32(len(round.pending)))
 }
 
 func (chain *Chain) appendFinalSnapshot(peerId crypto.Hash, s *common.Snapshot) (bool, error) {
@@ -464,6 +479,7 @@ func (chain *Chain) appendFinalSnapshot(peerId crypto.Hash, s *common.Snapshot) 
 		round.Timestamp = s.Timestamp
 		round.index = make(map[crypto.Hash]int)
 		round.Size = 0
+		round.pending = round.pending[:0]
 	}
 	index, found := round.index[s.Hash]
 	changed := false
@@ -478,6 +494,7 @@ func (chain *Chain) appendFinalSnapshot(peerId crypto.Hash, s *common.Snapshot) 
 			filter:   map[crypto.Hash]bool{peerId: true},
 		}
 		round.index[s.Hash] = round.Size
+		round.pending = append(round.pending, round.Snapshots[round.Size])
 		round.Size = round.Size + 1
 		changed = true
 	} else {
@@ -510,6 +527,7 @@ func (chain *Chain) AppendFinalSnapshot(peerId crypto.Hash, s *common.Snapshot) 
 		return fmt.Errorf("AppendFinalSnapshot(%s, %s) final actions ring full %d %d",
 			peerId, s.Hash, s.RoundNumber, chain.FinalIndex)
 	}
+	chain.wakeCosiLoop()
 	return nil
 }
 

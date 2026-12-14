@@ -26,7 +26,7 @@ func (node *Node) checkTxInStorage(id crypto.Hash) (*common.VersionedTransaction
 func (node *Node) validateSnapshotTransaction(s *common.Snapshot, finalized bool) (map[crypto.Hash]*common.VersionedTransaction, []crypto.Hash, error) {
 	var missing []crypto.Hash
 	var pending []*common.VersionedTransaction
-	found := make(map[crypto.Hash]*common.VersionedTransaction)
+	found := make(map[crypto.Hash]*common.VersionedTransaction, len(s.Transactions))
 	for _, txh := range s.Transactions {
 		tx, snap, err := node.persistStore.ReadTransaction(txh)
 		if err != nil {
@@ -37,10 +37,6 @@ func (node *Node) validateSnapshotTransaction(s *common.Snapshot, finalized bool
 		}
 		if tx != nil {
 			found[txh] = tx
-			err := node.validateKernelSnapshot(s, found, finalized)
-			if err != nil {
-				return nil, nil, err
-			}
 			continue
 		}
 
@@ -59,11 +55,15 @@ func (node *Node) validateSnapshotTransaction(s *common.Snapshot, finalized bool
 		}
 
 		found[txh] = tx
-		err = node.validateKernelSnapshot(s, found, finalized)
+		pending = append(pending, tx)
+	}
+	// Validate the available set once, including partial announcements,
+	// before acquiring any candidate locks. Scanning each prefix is quadratic.
+	if len(found) > 0 {
+		err := node.validateKernelSnapshot(s, found, finalized)
 		if err != nil {
 			return nil, nil, err
 		}
-		pending = append(pending, tx)
 	}
 	if len(pending) > 0 {
 		err := node.lockAndPersistTransactions(pending, s.Timestamp, finalized)

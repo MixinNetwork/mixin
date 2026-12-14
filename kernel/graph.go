@@ -110,6 +110,8 @@ func (chain *Chain) updateEmptyHeadRoundAndPersist(final *FinalRound, cache *Cac
 	return nil
 }
 
+const externalRoundTolerance = config.SnapshotSyncRoundThreshold * config.SnapshotRoundGap * 64
+
 func (chain *Chain) updateExternal(final *FinalRound, external *common.Round, roundTime uint64, strict bool) error {
 	if final.NodeId == external.NodeId {
 		// TODO slash the malicious node
@@ -135,7 +137,7 @@ func (chain *Chain) updateExternal(final *FinalRound, external *common.Round, ro
 		if err != nil {
 			return fmt.Errorf("external reference sanity %s", err)
 		}
-		threshold := external.Timestamp + config.SnapshotSyncRoundThreshold*config.SnapshotRoundGap*64
+		threshold := external.Timestamp + externalRoundTolerance
 		best := chain.determineBestRound(roundTime)
 		if best != nil && threshold < best.Start {
 			return fmt.Errorf("external reference %v too early %v %f",
@@ -143,7 +145,10 @@ func (chain *Chain) updateExternal(final *FinalRound, external *common.Round, ro
 		}
 	}
 
+	// The cache worker also reads these links while selecting a proposer.
+	chain.Lock()
 	chain.State.RoundLinks[external.NodeId] = external.Number
+	chain.Unlock()
 	return nil
 }
 
@@ -222,14 +227,31 @@ func reduceHistory(rounds []*FinalRound) []*FinalRound {
 // it's also important to reference the first accepted node round even if
 // it's not consensus ready yet, because it's part of the graph.
 func (chain *Chain) determineBestRound(roundTime uint64) *FinalRound {
+	best, _ := chain.externalRounds(roundTime)
+	return best
+}
+
+func (chain *Chain) proposalRound(roundTime uint64) *FinalRound {
+	best, freshest := chain.externalRounds(roundTime)
+	// After a long idle period a taller history can be too old for peers
+	// that have already advanced. Avoid proposing a reference those peers
+	// would reject, without changing how incoming references are checked.
+	if best != nil && best.Start+externalRoundTolerance < freshest.Start {
+		return freshest
+	}
+	return best
+}
+
+func (chain *Chain) externalRounds(roundTime uint64) (best, freshest *FinalRound) {
 	chain.node.chains.RLock()
 	defer chain.node.chains.RUnlock()
+	chain.RLock()
+	defer chain.RUnlock()
 
 	if chain.State == nil {
-		return nil
+		return nil, nil
 	}
 
-	var best *FinalRound
 	var start, height uint64
 	nodes := chain.node.NodesListWithoutState(roundTime, true)
 	for _, cn := range nodes {
@@ -250,12 +272,15 @@ func (chain *Chain) determineBestRound(roundTime uint64) *FinalRound {
 		}
 
 		rts, rh := history[0].Start, uint64(len(history))
+		if freshest == nil || rts > freshest.Start {
+			freshest = history[0]
+		}
 		if rh > height || rts > start {
 			best, start, height = history[0], rts, rh
 		}
 	}
 
-	return best
+	return best, freshest
 }
 
 func (chain *Chain) checkReferenceSanity(ec *Chain, external *common.Round, roundTime uint64) error {

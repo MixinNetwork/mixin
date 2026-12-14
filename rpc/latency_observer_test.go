@@ -1,13 +1,55 @@
 package rpc
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/crypto"
+	"github.com/MixinNetwork/mixin/storage"
 	"github.com/stretchr/testify/require"
 )
+
+type snapshotWriteStub struct {
+	storage.Store
+	err error
+}
+
+func (s *snapshotWriteStub) WriteSnapshot(*common.SnapshotWithTopologicalOrder, []crypto.Hash) error {
+	return s.err
+}
+
+func TestSnapshotPersistenceObservation(t *testing.T) {
+	obs := newTxLatencyObserver()
+	defer obs.close()
+	ver := common.NewTransactionV5(common.XINAssetId).AsVersioned()
+	hash := ver.PayloadHash()
+	vers := []*common.VersionedTransaction{ver}
+	obs.track(vers)
+	obs.markSend(hash, time.Now().Add(-time.Second))
+	obs.markSend(hash, time.Now())
+	snap := &common.SnapshotWithTopologicalOrder{Snapshot: &common.Snapshot{Transactions: []crypto.Hash{hash}}}
+	db := &snapshotWriteStub{}
+	store := &observedSnapshotStore{Store: db, observer: obs, index: (int(hash[0]) + 1) % NODES}
+	require.NoError(t, store.WriteSnapshot(snap, nil))
+	_, ok := obs.persisted.Load(hash)
+	require.False(t, ok)
+
+	store.index = int(hash[0]) % NODES
+	db.err = errors.New("write failed")
+	require.ErrorIs(t, store.WriteSnapshot(snap, nil), db.err)
+	_, ok = obs.persisted.Load(hash)
+	require.False(t, ok)
+	db.err = nil
+	require.NoError(t, store.WriteSnapshot(snap, nil))
+	d, ok := obs.persisted.Load(hash)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, d.(time.Duration), time.Second)
+	obs.finish(vers)
+	_, ok = obs.persisted.Load(hash)
+	require.False(t, ok)
+}
 
 func TestTxLatencyObserverBatchLifecycle(t *testing.T) {
 	require := require.New(t)

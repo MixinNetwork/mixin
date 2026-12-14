@@ -162,7 +162,6 @@ func TestChainQueueBoundaries(t *testing.T) {
 			finalActionsRing: make(ActionBuffer, 1),
 			cosiWake:         make(chan struct{}, 1),
 			plc:              make(chan struct{}),
-			clc:              make(chan struct{}),
 			wlc:              make(chan struct{}),
 			slc:              make(chan struct{}),
 		}
@@ -229,6 +228,43 @@ func TestChainQueueBoundaries(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("chain teardown blocked although no loops were started")
 		}
+	})
+
+	t.Run("completed snapshots do not block the cache queue", func(t *testing.T) {
+		node, chain := newGraphSnapshotTestChain()
+		node.acceptedNodeStateSequences = []*NodeStateSequence{{NodesWithoutState: []*CNode{{IdForNetwork: chain.ChainId}}}}
+		cache := &CacheRound{Number: 1, index: newRoundIndexCache()}
+		chain.State = &ChainState{CacheRound: cache}
+		chain.finalActionsRing = make(ActionBuffer, 501)
+		chain.cosiWake = make(chan struct{}, 1)
+		var last *common.Snapshot
+		for i := range 501 {
+			last = snapshot(fmt.Sprint(i), 1)
+			last.NodeId = chain.ChainId
+			require.NoError(t, chain.AppendFinalSnapshot(remoteID, last))
+			if i < 500 {
+				cache.index.Store(last.Hash)
+			}
+		}
+		_, depth, _ := node.QueueState()
+		require.Equal(t, uint64(501), depth)
+		require.Len(t, chain.cosiWake, 1)
+		require.Nil(t, chain.consumeFinalActions(nil))
+		round := chain.FinalPool[0]
+		chain.processPendingFinals(round, len(round.pending))
+		chain.publishPendingFinals()
+		_, depth, _ = node.QueueState()
+		require.Equal(t, uint64(1), depth)
+		require.Same(t, last, round.pending[0].Snapshot)
+		cache.index.Store(last.Hash)
+		chain.processPendingFinals(round, len(round.pending))
+		chain.publishPendingFinals()
+		require.NoError(t, chain.AppendFinalSnapshot(remoteID, last))
+		require.Nil(t, chain.consumeFinalActions(nil))
+		require.Equal(t, 501, round.Size)
+		require.Empty(t, round.pending)
+		_, depth, _ = node.QueueState()
+		require.Zero(t, depth)
 	})
 
 	t.Run("final snapshot pool", func(t *testing.T) {
@@ -858,6 +894,9 @@ func TestCosiAggregatorExpiryRequeuesTransactions(t *testing.T) {
 }
 
 func TestCacheStoreTransactionsDoesNotQueue(t *testing.T) {
+	wasMocked := internal.MockRunAggregators()
+	internal.ToggleMockRunAggregators(true)
+	defer internal.ToggleMockRunAggregators(wasMocked)
 	node := setupTestNode(require.New(t), t.TempDir())
 	defer func() {
 		node.cacheStore.Clear()
@@ -875,6 +914,16 @@ func TestCacheStoreTransactionsDoesNotQueue(t *testing.T) {
 	queued, err := node.persistStore.CacheRetrieveTransactions(1)
 	require.NoError(t, err)
 	require.Empty(t, queued)
+	require.Empty(t, node.queueWake)
+
+	// An explicit RPC submission of that same body must wake the worker.
+	_, err = node.QueueTransaction(tx)
+	require.NoError(t, err)
+	require.Len(t, node.queueWake, 1)
+	queued, err = node.persistStore.CacheRetrieveTransactions(1)
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	require.Equal(t, tx.PayloadHash(), queued[0].PayloadHash())
 }
 
 func TestCosiRoundResetRequeuesOrphanedTransactions(t *testing.T) {

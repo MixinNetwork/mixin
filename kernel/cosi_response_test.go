@@ -9,8 +9,19 @@ import (
 	"github.com/MixinNetwork/mixin/config"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/mixin/kernel/internal/clock"
+	"github.com/MixinNetwork/mixin/storage"
 	"github.com/stretchr/testify/require"
 )
+
+type conflictingVoteStore struct {
+	storage.Store
+	reads int
+}
+
+func (s *conflictingVoteStore) ReadTransaction(crypto.Hash) (*common.VersionedTransaction, string, error) {
+	s.reads++
+	return nil, "finalized elsewhere", nil
+}
 
 func TestCosiResponseBeforeChallenge(t *testing.T) {
 	var nodes []*CNode
@@ -53,6 +64,22 @@ func TestCosiResponseBeforeChallenge(t *testing.T) {
 	require.NotPanics(t, func() { require.NoError(t, chain.cosiHandleResponse(action)) })
 	require.Empty(t, aggregator.Responses)
 
+	// A competing finalization must prevent signing a challenge. The
+	// transaction state is read only when the last commitment arrives.
+	store := &conflictingVoteStore{}
+	chain.node.persistStore = store
+	aggregator.WantTxs = make(map[crypto.Hash][]crypto.Hash)
+	aggregator.FullChallenges = make(map[crypto.Hash]bool)
+	for i := 1; i < len(nonces); i++ {
+		require.NoError(t, chain.cosiHandleCommitment(&CosiAction{
+			PeerId: nodes[i].IdForNetwork, SnapshotHash: snapshot.Hash, Commitment: commitments[i],
+			data: &CosiChainData{PN: nodes[i], CN: nodes[0]},
+		}))
+	}
+	require.Equal(t, 1, store.reads)
+	require.Len(t, aggregator.Commitments, len(nonces)-1)
+	require.Nil(t, snapshot.Signature)
+
 	// Ignoring a premature response must not prevent the peer's valid response
 	// after the commitment threshold has produced a challenge.
 	var err error
@@ -65,4 +92,16 @@ func TestCosiResponseBeforeChallenge(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, chain.cosiHandleResponse(action))
 	require.Same(t, action.Response, aggregator.Responses[1])
+	// Simulate the same conflict occurring after signing. Even a full set
+	// of valid responses must not publish a second finalization.
+	for i := 2; i < len(nonces); i++ {
+		response, err := nonces[i].Response(snapshot.Signature, &keys[i], publics, snapshot.Hash)
+		require.NoError(t, err)
+		require.NoError(t, chain.cosiHandleResponse(&CosiAction{
+			PeerId: nodes[i].IdForNetwork, SnapshotHash: snapshot.Hash, Response: response,
+			data: &CosiChainData{PN: nodes[i], CN: nodes[0]},
+		}))
+	}
+	require.Equal(t, 2, store.reads)
+	require.Len(t, aggregator.Responses, len(nonces)-1)
 }

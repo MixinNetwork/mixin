@@ -3,6 +3,8 @@ package kernel
 import (
 	"bytes"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/config"
@@ -22,6 +24,80 @@ func (*missingFinalizationTransactions) ReadTransaction(crypto.Hash) (*common.Ve
 
 func (*missingFinalizationTransactions) CacheGetTransaction(crypto.Hash) (*common.VersionedTransaction, error) {
 	return nil, nil
+}
+
+func newPrecommitmentChain(t *testing.T) *Chain {
+	t.Helper()
+	cache, err := util.NewCacheStore(1 << 20)
+	require.NoError(t, err)
+	t.Cleanup(cache.Close)
+	node := &Node{
+		IdForNetwork: crypto.Blake3Hash([]byte("verifier")),
+		Signer:       common.NewAddressFromSeed(bytes.Repeat([]byte{90}, 64)),
+		cacheStore:   cache,
+	}
+	node.Peer = p2p.NewPeer(node, node.IdForNetwork, "test", false)
+	return &Chain{node: node, ChainId: crypto.Blake3Hash([]byte("proposer"))}
+}
+
+func TestCosiPrecommitmentRotation(t *testing.T) {
+	chain := newPrecommitmentChain(t)
+	peer := chain.ChainId
+	full := &CosiAction{Action: CosiActionExternalFullChallenge, PeerId: peer}
+	require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
+	require.Len(t, chain.CosiRandoms, 64)
+	for k, nonce := range chain.CosiRandoms {
+		if len(chain.CosiRandoms) == 17 {
+			require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
+			require.Len(t, chain.CosiRandoms, 17)
+		}
+		if len(chain.CosiRandoms) == 16 {
+			break
+		}
+		h := crypto.Hash{1, byte(len(chain.CosiRandoms))}
+		require.Same(t, nonce, chain.cosiRetrieveRandom(h, peer, &k))
+	}
+	require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
+	require.Len(t, chain.CosiRandoms, cosiPrecommitmentBatch)
+	require.Len(t, chain.previousCosiRandoms, cosiPrecommitmentBatch/4)
+	for k, nonce := range chain.previousCosiRandoms {
+		// A delayed challenge can consume a previous commitment exactly once.
+		h := crypto.Hash{42}
+		require.Same(t, nonce, chain.cosiRetrieveRandom(h, peer, &k))
+		require.Same(t, nonce, chain.cosiRetrieveRandom(h, peer, &k))
+		require.Nil(t, chain.cosiRetrieveRandom(crypto.Hash{43}, peer, &k))
+		break
+	}
+	require.Len(t, chain.previousCosiRandoms, cosiPrecommitmentBatch/4-1)
+	require.Len(t, chain.CosiRandoms, cosiPrecommitmentBatch)
+}
+
+func TestCosiPrecommitmentAnnouncementRefill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chain := newPrecommitmentChain(t)
+		announcement := &CosiAction{Action: CosiActionExternalAnnouncement, PeerId: chain.ChainId}
+		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+
+		// The proposer used its entire list, but only 11 challenges arrived.
+		for k := range chain.CosiRandoms {
+			h := crypto.Hash{byte(len(chain.CosiRandoms))}
+			require.NotNil(t, chain.cosiRetrieveRandom(h, chain.ChainId, &k))
+			if len(chain.CosiRandoms) == 53 {
+				break
+			}
+		}
+		time.Sleep(cosiPrecommitmentCooldown - time.Millisecond)
+		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+		require.Len(t, chain.CosiRandoms, 53)
+
+		time.Sleep(time.Millisecond)
+		full := &CosiAction{Action: CosiActionExternalFullChallenge, PeerId: chain.ChainId}
+		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
+		require.Len(t, chain.CosiRandoms, 53)
+		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+		require.Len(t, chain.CosiRandoms, 64)
+		require.Len(t, chain.previousCosiRandoms, 53)
+	})
 }
 
 func TestFinalizationRetainsForwardingPeer(t *testing.T) {

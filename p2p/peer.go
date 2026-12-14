@@ -72,7 +72,6 @@ func (me *Peer) ConnectRelayer(idForNetwork crypto.Hash, addr string) {
 		panic(fmt.Errorf("invalid address %s %d %s", addr, a.Port, a.IP))
 	}
 	for !me.closing.Load() {
-		time.Sleep(time.Duration(config.SnapshotRoundGap))
 		old := me.relayers.Get(idForNetwork)
 		if old != nil {
 			panic(fmt.Errorf("ConnectRelayer(%s) => %s", idForNetwork, old.Address))
@@ -80,6 +79,10 @@ func (me *Peer) ConnectRelayer(idForNetwork crypto.Hash, addr string) {
 		relayer := NewPeer(nil, idForNetwork, addr, true)
 		err := me.connectRelayer(relayer)
 		logger.Printf("me.connectRelayer(%s, %v) => %v", me.Address, relayer, err)
+		// Only back off on reconnect. The first graph exchange gates proposals.
+		if !me.closing.Load() {
+			time.Sleep(time.Duration(config.SnapshotRoundGap))
+		}
 	}
 }
 

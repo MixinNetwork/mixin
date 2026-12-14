@@ -252,7 +252,9 @@ The collective signature is over $H_{snap}$, so one quorum decision covers the e
 
 A snapshot is a bounded commitment to a set of transactions. The cache stores transaction envelope bytes separately from the queue and ordering records that make a transaction eligible for proposal. RPC submissions and ordinary P2P transaction bundles enter both layers. Envelopes carried inside a challenge or a proactive finalization-class bundle enter only the envelope cache, preventing those delivery paths from creating a redundant local proposal. There is one fallback exception: an envelope returned in response to an individual transaction request uses the ordinary single-transaction message and therefore enters the proposal queue as well as the envelope cache.
 
-The cache worker is both timer- and event-driven. It waits up to 300 ms for a timer or queue wake, then applies a 200 ms debounce so nearby arrivals can batch together. Queue wakes can end the initial wait immediately; they do not bypass the debounce. One retrieval returns at most 255 distinct available candidates and consumes the queue and order records that it inspected; while a retrieval returns the full 255, the worker immediately drains another. Each candidate is checked for prior finalization and revalidated against ledger state, consensus-sensitive operations are separated, and eligible transaction hashes are accumulated. Section 7.1 describes how the resulting candidate set is assigned to a proposal chain.
+The cache worker waits up to 300 ms while idle. A new submission, including a resubmission of a cached transaction, opens a 2 ms batching window. A second wake during that window starts a final 8 ms window. Further arrivals cannot extend it. Blocked proposals trigger a 100 ms retry timer that a new submission can interrupt. At genesis the worker waits for the first legal proposal timestamp.
+
+Each retrieval consumes the queue and order records it inspects and returns at most 255 distinct available candidates. A full retrieval triggers another immediately. The worker checks each candidate for prior finalization, revalidates it against ledger state, separates consensus-sensitive operations and groups eligible transaction hashes. Section 7.1 describes how the worker assigns a proposal chain.
 
 The queue intends to keep a batch below two thirds of the 32 MiB transport-message ceiling, leaving framing and relay headroom. However, its `ValidatedSize` counter is the unsigned `PayloadMarshal` length, while P2P bundles carry the larger signed `Marshal` envelope. The current check therefore does not prove that a challenge or finalization bundle fits the target—or even the transport maximum—and Section 12 records this as an implementation gap.
 
@@ -291,7 +293,7 @@ $$
 
 A round can therefore contain several separately finalized snapshots, and each snapshot may contain several transactions. The round boundary is a graph and synchronization unit, not the transaction batch itself.
 
-The local proposal scheduler uses a stricter cutoff than the consensus gap: after four fifths of the gap from the first snapshot in a live round, it defers new local work to a later attempt. This 2.4-second scheduling cutoff leaves time to complete CoSi before the round boundary; it is a liveness policy, not a different validity rule for received snapshots.
+The local proposal scheduler initially reserves the last 600 ms of a round for pending CoSi exchanges. After each successful local proposal it targets twice the measured time from proposal to persistence, bounded between 100 and 600 ms. The reserve can grow immediately and shrinks by at most one eighth per success. This keeps busy chains available later in the round when all chains would otherwise pause together. Before moving to the next round, the proposer gives each unfinished exchange its original 600 ms completion allowance. Each new round starts with the full reserve. Estimates for remote chains also use 600 ms. These scheduling decisions leave the three-second timestamp rule for received snapshots unchanged.
 
 ### 5.2 Round commitment
 
@@ -402,7 +404,7 @@ The local node actively proposes on its own chain and verifies remote proposals 
 
 Each chain publishes an immutable graph view through an atomic pointer after initial loading and round updates, including the same-round update during acceptance. This view holds the final round hash and number together with the pool index and count. `BuildGraph` takes the chain-registry read lock and loads these published values instead of reading mutable consensus state. It returns fresh sync points and pool maps. Publication is atomic for each chain; iterating all chains does not produce a single simultaneous snapshot of the entire graph.
 
-This published view contains those four fields only. The full `ChainState`, membership records, graph timestamp, and finalization pool use separate mutable state. CoSi processing and finalization-queue ingestion have separate loops; the `BuildGraph` publication mechanism does not provide isolation for all of their shared state.
+This published view contains those four fields only. Each chain processes incoming finalizations and CoSi actions in one loop. The loop retains the round index for duplicate detection and retries only pending snapshots when transaction bodies or references arrive. Queue pressure counts incoming finalizations and pending snapshots in the current round. Completed entries in the index do not block new proposals.
 
 Inbound snapshot messages cannot allocate chains for arbitrary identifiers. A chain is reused if it already exists, but a new chain is created only for the local node or an identifier present in ledger-derived node history. Announcement and finalization ingress discard messages whose chain lookup is rejected.
 
@@ -454,7 +456,7 @@ Among ready candidates, the first eight bytes of the transaction hash plus a one
 
 This owner selection is a queueing heuristic, not a consensus election. Nodes may have different readiness views, retries may choose a later owner, and fallback routing can duplicate delivery. Safety still comes from transaction conflict checks, per-chain duplicate guards, and quorum validation of every snapshot.
 
-The snapshot leader sets the transaction hashes, round references, and timestamp. Validators sign only after reconstructing and validating the complete snapshot payload.
+The snapshot leader sets the transaction hashes, round references, and timestamp. After a long idle period, the usual preference for a longer round history can select a reference that other validators already consider stale. If the freshest eligible candidate is more than the validation tolerance ahead of that choice, the proposer uses the fresher one. Validators sign only after reconstructing and validating the complete snapshot payload.
 
 ### 7.2 CoSi exchange
 
@@ -481,6 +483,10 @@ sequenceDiagram
 ```
 
 Validators can pre-publish nonce commitments. When the proposer has a usable precommitment, it can begin with a full challenge rather than waiting for a fresh announcement/commitment round trip. Each nonce handle is single-use: the first aggregate challenge permanently binds it, an identical retry may reuse the cached response, and a different challenge is rejected to prevent private-key disclosure. Consumed commitment keys and snapshot-to-nonce retry bindings are retained in bounded insertion-order histories; the consumed nonce itself is removed from the active precommitment pool.
+
+A validator generates 64 commitment pairs per proposer and refills the pool when 16 or fewer remain after a full challenge. An ordinary announcement indicates that the proposer had no usable pair. If the validator still has more than 16 pairs, it sends a fresh batch on the next valid announcement at least 250 ms after the last batch. It keeps unused pairs from the immediately preceding batch for challenges already in transit.
+
+The proposer consumes only enough fresh precommitments to reach the signing threshold. It checks the live transaction state before signing the challenge and again before aggregating the final response. It verifies each individual response against the signing session.
 
 Before a full challenge reaches chain lookup or precommitment handling, P2P verifies the leader's separate signature over the complete original payload. A CoSi response checked against a leader commitment supplied in that same message cannot by itself establish the leader's identity. The outer signature supplies that authentication; it does not replace the inner CoSi checks or transaction validation.
 
@@ -556,7 +562,7 @@ The complete fast path for an ordinary transfer is:
 
 1. A client constructs a version-5 UTXO transaction, derives ghost outputs, signs $H_{tx}$, and submits the encoded envelope through RPC.
 2. For an uncached payload, the receiving node decodes and validates it, durably reserves its ghost output keys, and stores its authorization envelope plus proposal-order records in the TTL-backed cache. A cached payload reuses the first retained envelope and restores its scheduling records.
-3. A timer or queue wake triggers a short batching debounce. The worker removes already-finalized entries, revalidates live locks, and groups eligible candidates.
+3. A queue wake starts a bounded batching window. An idle poll or retry timer can also dispatch queued work. The worker removes already-finalized entries, revalidates live locks, and groups eligible candidates.
 4. Readiness-aware routing retains the batch when the local chain can propose or sends it to a hash-and-minute-selected proposal owner. The owner creates a version-2 snapshot containing the sorted transaction hashes, active round number, self and external references, and timestamp.
 5. Consensus validators obtain missing bodies, perform common validation for cached bodies or reuse durable admission, and check the snapshot's graph position and applicable kernel rules. Candidate locks and envelopes are normally persisted in one batch before signing, with bounded fallback commits if the batch exceeds the database limit.
 6. A supermajority CoSi exchange produces one compact signature over $H_{snap}$. Once an incomplete proposal has remained open for one round-gap window, or immediately after a terminal aggregation failure, its available unfinalized transactions are requeued.
@@ -604,6 +610,21 @@ If a snapshot contains $b$ transactions, the number of collective-signature roun
 The three-second round gap is also not a promise that a transaction always finalizes in three seconds. It bounds the timestamp span used to summarize one node's round. End-to-end latency includes queueing, routing, validation, quorum communication, missing-data recovery, and durable storage.
 
 The implementation updates three topology metrics every 60 seconds: snapshots per second (`SPS`), de-duplicated transaction hashes per second (`TPS`), and snapshot inclusions per distinct transaction (`SPT`). `SPS` is the topology-sequence delta for that minute. `SPT` is computed from a per-minute map, so a value near one means each observed transaction hash appeared in one written snapshot during that minute, while a larger value records duplicate inclusions. `TPS` has a wider de-duplication horizon: its seen-hash set is reset every 100,000 topology writes (at sequence numbers congruent to 7), not every minute, and the minute reports only newly seen hashes in that epoch. Because one snapshot can carry many transactions, a low `SPS` can accompany a much higher `TPS`. This paper makes no benchmark claim because the repository does not define a hardware, topology, workload, or fault profile from which a reproducible headline number could be derived.
+
+### Measuring finalization latency
+
+The local consensus test exercises two eight-node relay configurations. The following command measures deposits and spends without running the later membership changes.
+
+```sh
+CGO_ENABLED=0 ELECTION=false INPUT=1000 MIXIN_TX_SNAPSHOT_TRACE=1 go test -count=1 -timeout=7m -run '^TestConsensus$' -v ./rpc
+```
+
+For each transaction the test starts the timer immediately before the first RPC submission and selects an observation node from the transaction hash. Retries retain that start time. The test reports two measurements on the same node.
+
+- `rpc-send->selected-node-persist` ends when the first successful snapshot write containing the transaction returns.
+- `rpc-send->selected-node-snapshot-visible` ends when an RPC poll sees the snapshot. The 200 ms polling interval and the time to sweep a batch can obscure short consensus times.
+
+The kernel trace separates time spent waiting for a local proposal from time spent collecting signatures and persisting it. Set `MIXIN_P2P_ARTIFICIAL_DELAY=20ms` to add delay to each outgoing message batch on each hop. A local test shares one host among the validators, so disk latency and network conditions on deployed nodes can differ substantially.
 
 ## 10. Persistence and crash recovery
 
@@ -716,9 +737,10 @@ These parameters bound resource consumption and define the implementation descri
 | Transactions per snapshot | 1–255 |
 | Round-zero snapshot shape | Exactly 1 transaction; the decoder requires no references |
 | Round gap | 3 seconds |
-| Local in-round proposal cutoff | $4/5$ of round gap (2.4 seconds) |
+| Local in-round proposal cutoff | Initially 2.4 seconds, up to 2.9 seconds after fast local completions |
 | Cache worker maximum timer wait | 300 ms |
-| Cache worker batching debounce | 200 ms |
+| Cache worker batching window | 2 ms, with one 8 ms extension on a second wake |
+| Blocked proposal retry delay | 100 ms |
 | Decoded transaction envelope maximum | 4 MiB, including authorization signatures |
 | Unsigned payload validation/accounting cap | 4 MiB |
 | General `extra` limit | 256 bytes |
@@ -739,7 +761,7 @@ These parameters bound resource consumption and define the implementation descri
 | Stable quorum threshold | $\lfloor 2n/3\rfloor+1$ |
 | Signers represented by CoSi mask | Up to 64 |
 | CoSi actions buffered per chain | 256 |
-| Precommitments generated per refresh | 512 |
+| Precommitments generated per refresh | 64 |
 | Precommitments accepted in one message | Up to 1,024 |
 | Retained used precommitment keys | 1,048,576 |
 | Retained snapshot-to-nonce retry bindings | 131,072 |

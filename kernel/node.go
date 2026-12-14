@@ -48,11 +48,12 @@ type Node struct {
 	cacheStore      *util.CacheStore
 	custom          *config.Custom
 
-	done      chan struct{}
-	elc       chan struct{}
-	mlc       chan struct{}
-	cqc       chan struct{}
-	queueWake chan struct{}
+	done       chan struct{}
+	elc        chan struct{}
+	mlc        chan struct{}
+	cqc        chan struct{}
+	queueWake  chan struct{}
+	queueRetry chan struct{}
 
 	txLatency *txLatencyTracker
 }
@@ -86,6 +87,7 @@ func SetupNode(custom *config.Custom, store storage.Store, cache *util.CacheStor
 		mlc:             make(chan struct{}),
 		cqc:             make(chan struct{}),
 		queueWake:       make(chan struct{}, 1),
+		queueRetry:      make(chan struct{}, 1),
 		txLatency:       newTxLatencyTracker(),
 	}
 
@@ -559,6 +561,7 @@ func (node *Node) wakeAllChains() {
 	node.chains.RLock()
 	defer node.chains.RUnlock()
 	for _, chain := range node.chains.m {
+		chain.finalPoolDirty.Store(true)
 		chain.wakeCosiLoop()
 	}
 }

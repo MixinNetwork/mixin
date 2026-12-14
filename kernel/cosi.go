@@ -27,6 +27,11 @@ const (
 	CosiActionExternalFullChallenge
 )
 
+const (
+	cosiPrecommitmentBatch    = 64
+	cosiPrecommitmentCooldown = 250 * time.Millisecond
+)
+
 type CosiAction struct {
 	Action       int
 	PeerId       crypto.Hash
@@ -53,7 +58,6 @@ type CosiChainData struct {
 
 type CosiAggregator struct {
 	Snapshot       *common.Snapshot
-	Transactions   []*common.VersionedTransaction
 	WantTxs        map[crypto.Hash][]crypto.Hash
 	FullChallenges map[crypto.Hash]bool
 	Commitments    map[int]*crypto.CosiCommitment
@@ -204,7 +208,7 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 		}
 		m.nonce = chain.cosiRetrieveRandom(m.SnapshotHash, m.PeerId, m.Challenge)
 		if m.nonce == nil {
-			err := chain.cosiPrepareRandomsAndSendCommitments(m.PeerId)
+			err := chain.cosiPrepareRandomsAndSendCommitments(m)
 			return fmt.Errorf("no match random for the commitment %v %v", m, err)
 		}
 		for _, txh := range s.Transactions {
@@ -254,7 +258,9 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 		if chain.State == nil {
 			return fmt.Errorf("state empty")
 		}
-		cache, final := chain.StateCopy()
+		// The chain loop owns this read-only check. Copying all previous
+		// snapshots for every commitment and response grows with the round.
+		cache, final := chain.State.CacheRound, chain.State.FinalRound
 		if s.RoundNumber < cache.Number {
 			return fmt.Errorf("round stale %d %d", s.RoundNumber, cache.Number)
 		}
@@ -300,6 +306,18 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 		return fmt.Errorf("peer node %s not accepted", pn.IdForNetwork)
 	}
 
+	m.data = &CosiChainData{PN: pn, CN: cn}
+	switch m.Action {
+	case CosiActionSelfCommitment, CosiActionSelfFullCommitment, CosiActionSelfResponse:
+		// Individual votes need the signer and session checks above. Recheck
+		// the live transaction state at each quorum boundary, before signing
+		// a challenge and before finalizing, instead of once per voter.
+		return nil
+	}
+	return chain.loadActionTransactions(m, s)
+}
+
+func (chain *Chain) loadActionTransactions(m *CosiAction, s *common.Snapshot) error {
 	found, missing, err := chain.node.validateSnapshotTransaction(s, false)
 	if err != nil {
 		return fmt.Errorf("cosi snapshot transaction error %v", err)
@@ -308,9 +326,18 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 		return fmt.Errorf("no transaction found %d %d", len(found), len(s.Transactions))
 	}
 
-	m.Transactions = slices.Collect(maps.Values(found))
-	m.data = &CosiChainData{PN: pn, CN: cn, FoundTxs: found, WantTxs: missing}
+	m.data.FoundTxs, m.data.WantTxs = found, missing
 	return nil
+}
+
+func (cd *CosiChainData) transactions(hashes []crypto.Hash) []*common.VersionedTransaction {
+	txs := make([]*common.VersionedTransaction, 0, len(hashes))
+	for _, h := range hashes {
+		if tx := cd.FoundTxs[h]; tx != nil {
+			txs = append(txs, tx)
+		}
+	}
+	return txs
 }
 
 func checkNodeAccept(found map[crypto.Hash]*common.VersionedTransaction) bool {
@@ -324,6 +351,36 @@ func checkNodeAccept(found map[crypto.Hash]*common.VersionedTransaction) bool {
 		panic(len(found))
 	}
 	return true
+}
+
+const defaultProposalReserve = config.SnapshotRoundGap / 5
+
+// Use the full reserve for remote chains and at the start of each round.
+// Only successful local proposals supply timing samples.
+func (chain *Chain) proposalWindow() uint64 {
+	reserve := chain.proposalReserve.Load()
+	if reserve == 0 {
+		reserve = defaultProposalReserve
+	}
+	return config.SnapshotRoundGap - reserve
+}
+
+func (chain *Chain) recordProposalDuration(elapsed uint64) {
+	// Allow twice the observed time through persistence. Grow immediately
+	// when the network slows down, and shrink by at most 1/8 per success.
+	previous := config.SnapshotRoundGap - chain.proposalWindow()
+	elapsed = min(elapsed, defaultProposalReserve)
+	reserve := max(2*elapsed, previous*7/8, uint64(100*time.Millisecond))
+	chain.proposalReserve.Store(min(reserve, defaultProposalReserve))
+}
+
+func (chain *Chain) hasRecentProposal(now uint64) bool {
+	for _, agg := range chain.CosiAggregators {
+		if now < agg.Snapshot.Timestamp+defaultProposalReserve && len(agg.Responses) < len(agg.Commitments) {
+			return true
+		}
+	}
+	return false
 }
 
 func (chain *Chain) prepareAnnouncement(m *CosiAction) (bool, error) {
@@ -351,7 +408,7 @@ func (chain *Chain) prepareAnnouncement(m *CosiAction) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		best := chain.determineBestRound(s.Timestamp)
+		best := chain.proposalRound(s.Timestamp)
 		threshold := external.Timestamp + config.SnapshotReferenceThreshold*config.SnapshotRoundGap*36
 		if best != nil && best.NodeId != final.NodeId && threshold < best.Start {
 			logger.Verbosef("cosiSendAnnouncement new best external %s:%d:%d => %s:%d:%d\n",
@@ -361,13 +418,18 @@ func (chain *Chain) prepareAnnouncement(m *CosiAction) (bool, error) {
 			if err != nil {
 				logger.Verbosef("ERROR cosiSendAnnouncement updateEmptyHeadRoundAndPersist failed %s %s %v\n",
 					m.PeerId, s.Hash, err)
+				chain.node.requeueTransactions(s.Transactions)
 				return false, nil
 			}
+		}
+	} else if start, _ := cache.Gap(); s.Timestamp >= start+config.SnapshotRoundGap {
+		// A late proposal still gets the original completion allowance.
+		// Starting a round here would retire its unfinished aggregator.
+		if chain.hasRecentProposal(s.Timestamp) {
 			chain.node.requeueTransactions(s.Transactions)
 			return false, nil
 		}
-	} else if start, _ := cache.Gap(); s.Timestamp >= start+config.SnapshotRoundGap {
-		best := chain.determineBestRound(s.Timestamp)
+		best := chain.proposalRound(s.Timestamp)
 		if best == nil {
 			logger.Verbosef("cosiSendAnnouncement no best available\n")
 			chain.node.requeueTransactions(s.Transactions)
@@ -394,7 +456,7 @@ func (chain *Chain) prepareAnnouncement(m *CosiAction) (bool, error) {
 
 	if len(cache.Snapshots) > 0 {
 		cft := cache.Snapshots[0].Timestamp
-		if s.Timestamp > cft+uint64(config.SnapshotRoundGap*4/5) {
+		if s.Timestamp > cft+chain.proposalWindow() {
 			logger.Debugf("cosiSendAnnouncement defer %v after current round cutoff %d %d\n",
 				s.Transactions, s.Timestamp, cft)
 			chain.node.requeueTransactions(s.Transactions)
@@ -445,7 +507,6 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 	s.Hash = s.PayloadHash()
 	agg := &CosiAggregator{
 		Snapshot:       s,
-		Transactions:   slices.Collect(maps.Values(cd.FoundTxs)),
 		WantTxs:        make(map[crypto.Hash][]crypto.Hash),
 		FullChallenges: make(map[crypto.Hash]bool),
 		Commitments:    make(map[int]*crypto.CosiCommitment),
@@ -462,6 +523,8 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 	agg.Commitments[cd.CN.ConsensusIndex] = R
 	chain.CosiAggregators[s.Hash] = agg
 	nodes := chain.node.cosiAcceptedNodesListShuffle(s.Timestamp)
+	needed := chain.node.ConsensusThreshold(s.Timestamp, false) - len(agg.Commitments)
+	recent := clock.Now().Add(-time.Duration(config.SnapshotRoundGap) * 10)
 	for _, cn := range nodes {
 		peerId := cn.IdForNetwork
 		if peerId == chain.ChainId {
@@ -474,8 +537,7 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 			// that includes it.
 			continue
 		}
-		commitment := chain.cosiPopCommitment(peerId)
-		if commitment == nil || chain.CosiCommunicatedAt[peerId].Before(clock.Now().Add(-time.Duration(config.SnapshotRoundGap)*10)) {
+		if len(chain.CosiCommitments[peerId]) == 0 || chain.CosiCommunicatedAt[peerId].Before(recent) {
 			err := chain.node.Peer.SendSnapshotAnnouncementMessage(peerId, m.Snapshot, R, chain.node.Signer.PrivateSpendKey)
 			if err != nil {
 				logger.Verbosef("cosiSendAnnouncement SendSnapshotAnnouncementMessage(%s, %s) ERROR %v\n",
@@ -483,17 +545,24 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 			}
 			continue
 		}
+		// Don't consume a peer's one-time commitment for a vote that would
+		// be discarded after reaching the threshold.
+		if needed <= 0 || chain.node.GetRemovingOrSlashingNode(peerId) != nil {
+			continue
+		}
 		cam := &CosiAction{
 			PeerId:       peerId,
 			Action:       CosiActionSelfFullCommitment,
 			SnapshotHash: s.Hash,
-			Commitment:   commitment,
+			Commitment:   chain.cosiPopCommitment(peerId),
 			Snapshot:     s,
 		}
 		err = chain.AppendCosiAction(cam)
 		if err != nil {
 			logger.Verbosef("cosiSendAnnouncement AppendCosiAction(%s, %s) ERROR %v\n", peerId, s.Hash, err)
+			continue
 		}
+		needed--
 	}
 	return nil
 }
@@ -518,7 +587,7 @@ func (chain *Chain) cosiHandleAnnouncement(m *CosiAction) error {
 		logger.Verbosef("cosiHandleAnnouncement SendSnapshotCommitmentMessage(%s, %s) ERROR %v\n",
 			s.NodeId, s.Hash, err)
 	}
-	err = chain.cosiPrepareRandomsAndSendCommitments(s.NodeId)
+	err = chain.cosiPrepareRandomsAndSendCommitments(m)
 	if err != nil {
 		logger.Verbosef("cosiHandleAnnouncement SendCommitmentsMessage(%s) ERROR %v\n", s.NodeId, err)
 	}
@@ -551,6 +620,12 @@ func (chain *Chain) cosiHandleCommitment(m *CosiAction) error {
 		logger.Verbosef("cosiHandleCommitment %v EXCEED\n", m)
 		return nil
 	}
+	if len(ann.Commitments)+1 == base {
+		if err := chain.loadActionTransactions(m, s); err != nil {
+			logger.Debugf("cosiHandleCommitment %s transactions: %v\n", s.Hash, err)
+			return nil
+		}
+	}
 	ann.Commitments[cd.PN.ConsensusIndex] = m.Commitment
 	ann.WantTxs[m.PeerId] = m.WantTxs
 	ann.FullChallenges[m.PeerId] = m.Action == CosiActionSelfFullCommitment
@@ -577,10 +652,10 @@ func (chain *Chain) cosiHandleCommitment(m *CosiAction) error {
 	ann.Responses[cd.CN.ConsensusIndex] = response
 	copy(cosi.Signature[32:], response[:])
 
+	txs := cd.transactions(s.Transactions)
 	nodes := chain.node.cosiAcceptedNodesListShuffle(s.Timestamp)
 	for _, cn := range nodes {
 		id := cn.IdForNetwork
-		txs := slices.Collect(maps.Values(cd.FoundTxs))
 		if ann.FullChallenges[id] {
 			commitment := ann.Commitments[cd.CN.ConsensusIndex]
 			challenge := ann.Commitments[cn.ConsensusIndex]
@@ -593,15 +668,7 @@ func (chain *Chain) cosiHandleCommitment(m *CosiAction) error {
 		} else if wantTxs, found := ann.WantTxs[id]; !found {
 			continue
 		} else {
-			var wtxs []*common.VersionedTransaction
-			for _, h := range wantTxs {
-				tx := cd.FoundTxs[h]
-				if tx == nil {
-					continue
-				}
-				wtxs = append(wtxs, tx)
-			}
-			err = chain.node.Peer.SendTransactionChallengeMessage(id, s, cosi, wtxs)
+			err = chain.node.Peer.SendTransactionChallengeMessage(id, s, cosi, cd.transactions(wantTxs))
 		}
 		if err != nil {
 			logger.Verbosef("cosiHandleCommitment SendTransactionChallengeMessage(%s, %s) ERROR %v\n",
@@ -629,18 +696,9 @@ func (chain *Chain) cosiHandleFullChallenge(m *CosiAction) error {
 		chain.CosiVerifiers[txh] = v
 	}
 
-	ccm := &CosiAction{
-		PeerId:       m.PeerId,
-		Action:       CosiActionExternalChallenge,
-		SnapshotHash: s.Hash,
-		Signature:    m.Signature,
-		Transactions: m.Transactions,
-	}
-	err = chain.AppendCosiAction(ccm)
-	if err != nil {
-		logger.Verbosef("cosiHandleFullChallenge AppendCosiAction(%s) ERROR %v\n", s.Hash, err)
-	}
-	return nil
+	// The full challenge has already passed the challenge's membership,
+	// round and transaction checks in this same serialized chain action.
+	return chain.cosiHandleChallenge(m)
 }
 
 func (chain *Chain) checkAnnouncementOrChallenge(m *CosiAction) (bool, error) {
@@ -676,8 +734,6 @@ func (chain *Chain) checkAnnouncementOrChallenge(m *CosiAction) (bool, error) {
 				m.PeerId, m.Snapshot, err)
 			return false, nil
 		}
-		chain.requeueCosiAction(m)
-		return false, nil
 	}
 	if s.RoundNumber == cache.Number+1 {
 		nc, nf, _, err := chain.startNewRoundAndPersist(cache, s.References, s.Timestamp, false)
@@ -738,6 +794,11 @@ func (chain *Chain) cosiHandleChallenge(m *CosiAction) error {
 		logger.Verbosef("cosiHandleChallenge SendSnapshotResponseMessage(%s, %s) ERROR %v\n",
 			m.PeerId, m.SnapshotHash, err)
 	}
+	if m.Action == CosiActionExternalFullChallenge && len(chain.CosiRandoms) <= cosiPrecommitmentBatch/4 {
+		if err := chain.cosiPrepareRandomsAndSendCommitments(m); err != nil {
+			logger.Verbosef("cosiHandleChallenge SendCommitmentsMessage(%s) ERROR %v\n", m.PeerId, err)
+		}
+	}
 	return nil
 }
 
@@ -766,6 +827,12 @@ func (chain *Chain) cosiHandleResponse(m *CosiAction) error {
 	}
 
 	base := chain.node.ConsensusThreshold(s.Timestamp, false)
+	if len(agg.Responses)+1 == len(agg.Commitments) {
+		if err := chain.loadActionTransactions(m, s); err != nil {
+			logger.Debugf("cosiHandleResponse %s transactions: %v\n", s.Hash, err)
+			return nil
+		}
+	}
 	agg.Responses[cd.PN.ConsensusIndex] = m.Response
 	logger.Verbosef("cosiHandleResponse %v NOW %d %d %d\n",
 		m, len(agg.Responses), len(agg.Commitments), base)
@@ -820,13 +887,15 @@ func (chain *Chain) cosiHandleResponse(m *CosiAction) error {
 		if err != nil {
 			panic(err)
 		}
+		chain.recordProposalDuration(clock.NowUnixNano() - s.Timestamp)
 	}
 
+	txs := cd.transactions(s.Transactions)
 	nodes := chain.node.cosiAcceptedNodesListShuffle(s.Timestamp)
 	for _, cn := range nodes {
 		id := cn.IdForNetwork
 		if agg.Responses[cn.ConsensusIndex] == nil {
-			err := chain.node.SendTransactionsToPeer(id, s.Transactions, true)
+			err := chain.node.Peer.SendTransactionsMessage(id, txs, true)
 			if err != nil {
 				logger.Verbosef("cosiHandleResponse SendFinalizedTransactionsToPeer(%s, %s) ERROR %v\n",
 					id, m.SnapshotHash, err)
@@ -1006,6 +1075,7 @@ func (chain *Chain) cosiHandleFinalization(m *CosiAction) error {
 		if err != nil {
 			return err
 		}
+		m.finalized = true
 		tx := slices.Collect(maps.Values(found))[0]
 		return chain.node.reloadConsensusState(s, tx)
 	} else if chain.State == nil {
@@ -1018,8 +1088,9 @@ func (chain *Chain) cosiHandleFinalization(m *CosiAction) error {
 		if err != nil {
 			logger.Debugf("ERROR cosiHandleFinalization updateEmptyHeadRoundAndPersist failed %s %s %v\n",
 				m.PeerId, s.Hash, err)
+			return nil
 		}
-		return nil
+		cache = cache.Copy()
 	}
 
 	if err := cache.ValidateSnapshot(s); err != nil {
@@ -1108,15 +1179,16 @@ func (chain *Chain) cosiRetrieveRandom(snap crypto.Hash, peerId crypto.Hash, cha
 		return nonce
 	}
 	cm := chain.CosiRandoms
-	if cm == nil {
-		return nil
-	}
 	nonce = cm[*challenge]
+	if nonce == nil {
+		cm = chain.previousCosiRandoms
+		nonce = cm[*challenge]
+	}
 	if nonce == nil {
 		return nil
 	}
 	chain.retainUsedCosiNonce(snap, nonce)
-	delete(chain.CosiRandoms, *challenge)
+	delete(cm, *challenge)
 	return nonce
 }
 
@@ -1137,8 +1209,8 @@ func (chain *Chain) retainUsedCosiNonce(snapshot crypto.Hash, nonce *crypto.Cosi
 	delete(chain.UsedRandoms, oldest)
 }
 
-func (chain *Chain) cosiPrepareRandomsAndSendCommitments(peerId crypto.Hash) error {
-	const maximum = 512
+func (chain *Chain) cosiPrepareRandomsAndSendCommitments(m *CosiAction) error {
+	peerId := m.PeerId
 	if chain.ChainId == chain.node.IdForNetwork {
 		panic(chain.ChainId)
 	}
@@ -1146,17 +1218,22 @@ func (chain *Chain) cosiPrepareRandomsAndSendCommitments(peerId crypto.Hash) err
 		panic(peerId)
 	}
 
-	last := chain.CommitmentsSentTime.Add(time.Duration(config.SnapshotRoundGap) * 10)
-	if last.After(clock.Now()) && len(chain.CosiRandoms) > maximum/2 {
+	// An ordinary announcement means the proposer had no usable pair.
+	// Several can arrive before our last batch reaches it.
+	cooldown := time.Duration(config.SnapshotRoundGap) * 10
+	if m.Action == CosiActionExternalAnnouncement {
+		cooldown = cosiPrecommitmentCooldown
+	}
+	if len(chain.CosiRandoms) > cosiPrecommitmentBatch/4 && clock.Now().Sub(chain.CommitmentsSentTime) < cooldown {
 		return nil
 	}
 
-	// FIXME always generate new randoms, may bloat the memory
-	commitments := make([]*crypto.CosiCommitment, maximum)
-	if chain.CosiRandoms == nil {
-		chain.CosiRandoms = make(map[crypto.CosiCommitment]*crypto.CosiNonce, maximum)
-	}
-	for i := range maximum {
+	// The proposer replaces its list on receipt. Keep the previous list for
+	// challenges in flight, without counting it toward the refill threshold.
+	chain.previousCosiRandoms = chain.CosiRandoms
+	chain.CosiRandoms = make(map[crypto.CosiCommitment]*crypto.CosiNonce, cosiPrecommitmentBatch)
+	commitments := make([]*crypto.CosiCommitment, cosiPrecommitmentBatch)
+	for i := range commitments {
 		nonce := crypto.CosiCommitNonce(crypto.RandReader())
 		k := nonce.Public()
 		commitments[i] = k

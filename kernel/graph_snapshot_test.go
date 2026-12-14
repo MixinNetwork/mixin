@@ -152,6 +152,36 @@ func newGraphSnapshotTestChain() (*Node, *Chain) {
 	return node, chain
 }
 
+func TestProposalRoundAfterIdlePeriod(t *testing.T) {
+	node, chain := newGraphSnapshotTestChain()
+	chain.State = &ChainState{}
+	node.genesisNodesMap = make(map[crypto.Hash]bool)
+	var nodes []*CNode
+	add := func(name string, start uint64, length int) *FinalRound {
+		id := crypto.Blake3Hash([]byte(name))
+		nodes = append(nodes, &CNode{IdForNetwork: id})
+		node.genesisNodesMap[id] = true
+		history := make([]*FinalRound, length)
+		for i := range history {
+			history[i] = &FinalRound{NodeId: id, Number: uint64(i), Start: start + uint64(i)}
+		}
+		node.chains.m[id] = &Chain{ChainId: id, State: &ChainState{
+			CacheRound: &CacheRound{Number: uint64(length)}, FinalRound: history[length-1], RoundHistory: history,
+		}}
+		return history[0]
+	}
+	fresh := add("recent", externalRoundTolerance+2, 1)
+	tall := add("older", 1, 2)
+	node.acceptedNodeStateSequences = []*NodeStateSequence{{NodesWithoutState: nodes}}
+	now := fresh.Start + 1
+	require.Same(t, tall, chain.determineBestRound(now))
+	require.Same(t, fresh, chain.proposalRound(now))
+
+	// At the tolerance boundary the normal history preference still wins.
+	fresh.Start--
+	require.Same(t, tall, chain.proposalRound(now))
+}
+
 func graphSnapshotTestRound(id crypto.Hash, number uint64) *FinalRound {
 	final := &FinalRound{NodeId: id, Number: number, Start: number, End: number}
 	binary.BigEndian.PutUint64(final.Hash[:8], number)

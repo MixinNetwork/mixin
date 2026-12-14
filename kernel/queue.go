@@ -46,6 +46,7 @@ func (node *Node) QueueTransaction(tx *common.VersionedTransaction) (string, err
 		err := node.persistStore.CacheQueueTransaction(tx)
 		if err == nil {
 			node.txLatency.mark(hash)
+			node.wakeCacheQueue()
 		}
 		return old.PayloadHash().String(), err
 	}
@@ -66,15 +67,14 @@ func (node *Node) QueueTransaction(tx *common.VersionedTransaction) (string, err
 func (node *Node) loopCacheQueue() {
 	defer close(node.cqc)
 
-	for {
-		if node.waitCacheQueue(300 * time.Millisecond) {
-			return
-		}
-		// A short debounce preserves batching while avoiding the old multi-second
-		// delay for an otherwise idle queue.
-		if node.waitOrDone(200 * time.Millisecond) {
-			return
-		}
+	// No post-genesis proposal can precede the first round boundary.
+	// Leave early arrivals in the queue instead of routing them in circles.
+	first := node.Epoch + config.SnapshotRoundGap + 1
+	if now := clock.NowUnixNano(); now < first && node.waitOrDone(time.Duration(first-now)) {
+		return
+	}
+
+	for !node.waitCacheQueue() {
 		for node.popAndProcessCacheQueue() == common.SnapshotTransactionsMaximum {
 		}
 	}
@@ -90,17 +90,42 @@ func (node *Node) wakeCacheQueue() {
 	}
 }
 
-func (node *Node) waitCacheQueue(wait time.Duration) bool {
-	timer := time.NewTimer(wait)
+// Give a lone submission a short path to consensus. If another arrival
+// signals a burst, extend the window once. Continuous arrivals must never
+// postpone the first transaction indefinitely.
+func (node *Node) waitCacheQueue() bool {
+	const (
+		idlePoll       = 300 * time.Millisecond
+		retryDelay     = 100 * time.Millisecond
+		singleWindow   = 2 * time.Millisecond
+		burstExtension = 8 * time.Millisecond
+	)
+	timer := time.NewTimer(idlePoll)
 	defer timer.Stop()
 
-	select {
-	case <-node.done:
-		return true
-	case <-node.queueWake:
-		return false
-	case <-timer.C:
-		return false
+	wake, retry := node.queueWake, node.queueRetry
+	batching := false
+	for {
+		select {
+		case <-node.done:
+			return true
+		case <-timer.C:
+			return false
+		case <-retry:
+			// A blocked proposal must not keep waking itself every 2 ms.
+			// Fresh arrivals can still start a batch during this backoff.
+			retry = nil
+			timer.Reset(retryDelay)
+		case <-wake:
+			retry = nil
+			if batching {
+				wake = nil
+				timer.Reset(burstExtension)
+			} else {
+				batching = true
+				timer.Reset(singleWindow)
+			}
+		}
 	}
 }
 
@@ -122,6 +147,9 @@ func (node *Node) popAndProcessCacheQueue() int {
 	txs, err := node.persistStore.CacheRetrieveTransactions(common.SnapshotTransactionsMaximum)
 	if err != nil {
 		logger.Printf("LoopCacheQueue CacheRetrieveTransactions ERROR %s\n", err)
+		return 0
+	}
+	if len(txs) == 0 {
 		return 0
 	}
 
@@ -244,7 +272,10 @@ func (node *Node) requeueTransactions(hashes []crypto.Hash) {
 		}
 	}
 	if requeued {
-		node.wakeCacheQueue()
+		select {
+		case node.queueRetry <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -327,7 +358,7 @@ func (node *Node) chainCanProposeSnapshot(all []*CNode, chain *Chain, timestamp 
 		}
 	}
 	if timestamp < start+config.SnapshotRoundGap {
-		return timestamp <= start+config.SnapshotRoundGap*4/5 && timestamp/OneDay == start/OneDay
+		return timestamp <= start+chain.proposalWindow() && timestamp/OneDay == start/OneDay
 	}
 	return chain.determineBestRound(timestamp) != nil
 }
@@ -369,13 +400,12 @@ func (node *Node) QueueState() (uint64, uint64, map[string][2]uint64) {
 	accepted := node.NodesListWithoutState(clock.NowUnixNano(), true)
 	for _, cn := range accepted {
 		chain := node.chains.m[cn.IdForNetwork]
+		// Completed snapshots stay indexed until the round rotates. Counting
+		// them as backlog can stop new proposals, including the very proposal
+		// needed to rotate the round.
 		sa := [2]uint64{
 			uint64(len(chain.CachePool)),
-			uint64(len(chain.finalActionsRing)),
-		}
-		round := chain.FinalPool[chain.FinalIndex]
-		if round != nil {
-			sa[1] = sa[1] + uint64(round.Size)
+			uint64(len(chain.finalActionsRing)) + uint64(chain.pendingFinals.Load()),
 		}
 		caches = caches + sa[0]
 		finals = finals + sa[1]
