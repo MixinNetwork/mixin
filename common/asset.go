@@ -48,7 +48,7 @@ func (a *Asset) Verify() error {
 func GetAssetCapacity(id crypto.Hash) Integer {
 	switch id {
 	case BitcoinAssetId:
-		return NewIntegerFromString("2300")
+		return NewIntegerFromString("2500")
 	case EthereumAssetId:
 		return NewIntegerFromString("5000")
 	case XINAssetId:
@@ -78,7 +78,7 @@ func GetAssetCapacity(id crypto.Hash) Integer {
 	case DOGEAssetId:
 		return NewIntegerFromString("26000000")
 	case ZECAssetId:
-		return NewIntegerFromString("4000")
+		return NewIntegerFromString("5000")
 	case XMRAssetId:
 		return NewIntegerFromString("2000")
 	case XRPAssetId:
