@@ -59,6 +59,12 @@ func (chain *Chain) validateNewRound(cache *CacheRound, references *common.Round
 	if references.Self != final.Hash {
 		return nil, false, fmt.Errorf("self cache snapshots not match yet %s %s", chain.ChainId, references.Self)
 	}
+	// Only a matching self reference establishes the previous round's start.
+	// An early proposal cannot become valid on retry. Drop it before updating
+	// links or persisting the head. Certified history still follows sync rules.
+	if !finalized && !roundGapPassed(final.Start, timestamp) {
+		return nil, false, nil
+	}
 
 	external, err := chain.persistStore.ReadRound(references.External)
 	if err != nil {

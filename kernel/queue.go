@@ -357,7 +357,7 @@ func (node *Node) chainCanProposeSnapshot(all []*CNode, chain *Chain, timestamp 
 			start = snapshot.Timestamp
 		}
 	}
-	if timestamp < start+config.SnapshotRoundGap {
+	if !roundGapPassed(start, timestamp) {
 		return timestamp <= start+chain.proposalWindow() && timestamp/OneDay == start/OneDay
 	}
 	return chain.determineBestRound(timestamp) != nil

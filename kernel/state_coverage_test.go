@@ -810,6 +810,167 @@ func TestUnknownSnapshotNodeDoesNotCreateCosiChain(t *testing.T) {
 	require.Nil(node.getChain(unknown))
 }
 
+func TestNewRoundTimestampAdmission(t *testing.T) {
+	wasMocked := internal.MockRunAggregators()
+	internal.ToggleMockRunAggregators(true)
+	t.Cleanup(func() { internal.ToggleMockRunAggregators(wasMocked) })
+	node := setupTestNode(require.New(t), t.TempDir())
+	t.Cleanup(func() {
+		node.cacheStore.Close()
+		require.NoError(t, node.persistStore.Close())
+	})
+
+	chain := node.getChain(node.genesisNodes[0])
+	require.NotEqual(t, node.IdForNetwork, chain.ChainId)
+	cache := chain.State.CacheRound
+	start := node.Epoch + uint64(time.Minute)
+	first := &common.Snapshot{
+		Version: common.SnapshotVersionCommonEncoding, NodeId: chain.ChainId,
+		RoundNumber: cache.Number, Timestamp: start, References: cache.References,
+		Transactions: []crypto.Hash{{1}},
+	}
+	first.Hash = first.PayloadHash()
+	cache.Snapshots = []*common.Snapshot{first}
+	cache.index.Store(first.Hash)
+	boundary := start + config.SnapshotRoundGap
+	best := chain.determineBestRound(boundary + 1)
+	require.NotNil(t, best)
+	refs := &common.RoundLink{Self: cache.asFinal().Hash, External: best.Hash}
+
+	// A partial previous round can still acquire an earlier first snapshot.
+	_, _, err := chain.validateNewRound(cache, &common.RoundLink{External: best.Hash}, boundary, false)
+	require.ErrorContains(t, err, "not match yet")
+	final, _, err := chain.validateNewRound(cache, refs, boundary, true)
+	require.NoError(t, err)
+	require.NotNil(t, final)
+
+	tx := common.NewTransactionV5(common.XINAssetId).AsVersioned()
+	require.NoError(t, node.persistStore.CacheStoreTransaction(tx))
+	for _, ts := range []uint64{boundary - 1, boundary, boundary + 1} {
+		valid := ts > boundary
+		require.Equal(t, valid, node.chainCanProposeSnapshot(nil, chain, ts))
+		if !valid {
+			ok, err := chain.prepareAnnouncement(&CosiAction{Snapshot: &common.Snapshot{
+				Timestamp: ts, Transactions: []crypto.Hash{tx.PayloadHash()},
+			}})
+			require.NoError(t, err)
+			require.False(t, ok)
+			queued, err := node.persistStore.CacheRetrieveTransactions(1)
+			require.NoError(t, err)
+			require.Len(t, queued, 1)
+			require.Equal(t, tx.PayloadHash(), queued[0].PayloadHash())
+		}
+		next := &common.Snapshot{
+			Version: first.Version, NodeId: first.NodeId, Timestamp: ts,
+			RoundNumber: cache.Number + 1, References: refs,
+			Transactions: []crypto.Hash{tx.PayloadHash()},
+		}
+		next.Hash = next.PayloadHash()
+		ok, err := chain.checkAnnouncementOrChallenge(&CosiAction{
+			Action: CosiActionExternalFullChallenge, PeerId: chain.ChainId, Snapshot: next,
+		})
+		require.NoError(t, err)
+		require.Equal(t, valid, ok)
+		require.Empty(t, chain.CachePool)
+		head, err := node.persistStore.ReadRound(chain.ChainId)
+		require.NoError(t, err)
+		want := cache.Number
+		if valid {
+			want++
+		}
+		require.Equal(t, want, head.Number)
+		require.Equal(t, want, chain.State.CacheRound.Number)
+	}
+}
+
+func TestSelfProposalBoundaryPreservesCommitments(t *testing.T) {
+	wasMocked := internal.MockRunAggregators()
+	internal.ToggleMockRunAggregators(true)
+	t.Cleanup(func() { internal.ToggleMockRunAggregators(wasMocked) })
+	require := require.New(t)
+	node := setupTestNode(require, t.TempDir())
+	t.Cleanup(func() {
+		node.cacheStore.Close()
+		require.NoError(node.persistStore.Close())
+	})
+
+	chain := node.getChain(node.genesisNodes[0])
+	// Give the accepted chain the local proposer role. No network messages are
+	// sent in this test, and no chain loops are running.
+	node.IdForNetwork = chain.ChainId
+	node.chain = chain
+	node.Peer = p2p.NewPeer(node, node.IdForNetwork, "test", false)
+	cache := chain.State.CacheRound
+	start := node.Epoch + uint64(time.Minute)
+	first := &common.Snapshot{
+		Version: common.SnapshotVersionCommonEncoding, NodeId: chain.ChainId,
+		RoundNumber: cache.Number, Timestamp: start, References: cache.References,
+		Transactions: []crypto.Hash{{1}},
+	}
+	first.Hash = first.PayloadHash()
+	cache.Snapshots = []*common.Snapshot{first}
+	cache.index.Store(first.Hash)
+	boundary := start + config.SnapshotRoundGap
+	require.NotNil(chain.determineBestRound(boundary + 1))
+
+	tx := common.NewTransactionV5(common.XINAssetId).AsVersioned()
+	require.NoError(node.persistStore.CacheStoreTransaction(tx))
+	cn := node.getAcceptedOrPledgingNode(chain.ChainId, boundary)
+	require.NotNil(cn)
+	var peer crypto.Hash
+	for _, candidate := range node.cosiAcceptedNodesListShuffle(boundary) {
+		if candidate.IdForNetwork != chain.ChainId && node.ConsensusReady(candidate, boundary) {
+			peer = candidate.IdForNetwork
+			break
+		}
+	}
+	require.True(peer.HasValue())
+	commitments := []*crypto.CosiCommitment{
+		crypto.CosiCommitNonce(crypto.RandReader()).Public(),
+		crypto.CosiCommitNonce(crypto.RandReader()).Public(),
+	}
+	chain.CosiCommitments[peer] = append([]*crypto.CosiCommitment(nil), commitments...)
+	chain.CosiCommunicatedAt[peer] = clock.Now()
+	data := &CosiChainData{
+		CN: cn, FoundTxs: map[crypto.Hash]*common.VersionedTransaction{tx.PayloadHash(): tx},
+	}
+
+	// Exercise the full self-proposal path at equality. The proposal must be
+	// deferred before it installs state or pops either cached commitment.
+	s := &common.Snapshot{
+		Version: common.SnapshotVersionCommonEncoding, NodeId: chain.ChainId,
+		Timestamp: boundary, Transactions: []crypto.Hash{tx.PayloadHash()},
+	}
+	require.NoError(chain.cosiSendAnnouncement(&CosiAction{Snapshot: s, data: data}))
+	require.Equal(commitments, chain.CosiCommitments[peer])
+	require.Empty(chain.CosiAggregators)
+	require.Empty(chain.CosiVerifiers)
+	require.Equal(cache.Number, chain.State.CacheRound.Number)
+	head, err := node.persistStore.ReadRound(chain.ChainId)
+	require.NoError(err)
+	require.Equal(cache.Number, head.Number)
+	queued, err := node.persistStore.CacheRetrieveTransactions(1)
+	require.NoError(err)
+	require.Len(queued, 1)
+	require.Equal(tx.PayloadHash(), queued[0].PayloadHash())
+
+	// One nanosecond later the same chain may open the next round. Preparation
+	// alone still must not consume the cached votes before announcement.
+	next := &common.Snapshot{
+		Version: common.SnapshotVersionCommonEncoding, NodeId: chain.ChainId,
+		Timestamp: boundary + 1, Transactions: []crypto.Hash{tx.PayloadHash()},
+	}
+	valid, err := chain.prepareAnnouncement(&CosiAction{Snapshot: next, data: data})
+	require.NoError(err)
+	require.True(valid)
+	require.Equal(cache.Number+1, next.RoundNumber)
+	require.Equal(commitments, chain.CosiCommitments[peer])
+	require.Equal(cache.Number+1, chain.State.CacheRound.Number)
+	head, err = node.persistStore.ReadRound(chain.ChainId)
+	require.NoError(err)
+	require.Equal(cache.Number+1, head.Number)
+}
+
 func TestCosiAggregatorExpiryRequeuesTransactions(t *testing.T) {
 	wasMocked := internal.MockRunAggregators()
 	internal.ToggleMockRunAggregators(true)

@@ -271,7 +271,7 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 		if s.RoundNumber > cache.Number+1 {
 			return fmt.Errorf("round future %d %d", s.RoundNumber, cache.Number)
 		}
-		if s.Timestamp <= final.Start+config.SnapshotRoundGap {
+		if !roundGapPassed(final.Start, s.Timestamp) {
 			return fmt.Errorf("round timestamp invalid %d %d", s.Timestamp, final.Start+config.SnapshotRoundGap)
 		}
 		if m.SnapshotHash != s.Hash {
@@ -426,7 +426,7 @@ func (chain *Chain) prepareAnnouncement(m *CosiAction) (bool, error) {
 				return false, nil
 			}
 		}
-	} else if start, _ := cache.Gap(); s.Timestamp >= start+config.SnapshotRoundGap {
+	} else if start, _ := cache.Gap(); roundGapPassed(start, s.Timestamp) {
 		// A late proposal still gets the original completion allowance.
 		// Starting a round here would retire its unfinished aggregator.
 		if chain.hasRecentProposal(s.Timestamp) {
@@ -735,7 +735,7 @@ func (chain *Chain) checkAnnouncementOrChallenge(m *CosiAction) (bool, error) {
 			m.PeerId, m.Snapshot, s.RoundNumber, cache.Number)
 		return false, nil
 	}
-	if s.Timestamp <= final.Start+config.SnapshotRoundGap {
+	if !roundGapPassed(final.Start, s.Timestamp) {
 		logger.Verbosef("checkAnnouncementOrChallenge %s %v invalid timestamp %d %d\n",
 			m.PeerId, m.Snapshot, s.Timestamp, final.Start+config.SnapshotRoundGap)
 		return false, nil

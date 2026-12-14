@@ -169,6 +169,12 @@ func (f *FinalRound) Common() *common.Round {
 	}
 }
 
+// Round admission requires a timestamp strictly past the gap. Queue routing,
+// proposal preparation, voting, and round transitions all share this boundary.
+func roundGapPassed(start, timestamp uint64) bool {
+	return timestamp > start+config.SnapshotRoundGap
+}
+
 func (c *CacheRound) Gap() (uint64, uint64) {
 	start, end := (^uint64(0))/2, uint64(0)
 	count := len(c.Snapshots)
