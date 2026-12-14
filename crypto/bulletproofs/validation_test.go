@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"math"
+	"slices"
 	"testing"
 
 	"filippo.io/edwards25519"
@@ -35,6 +36,30 @@ func TestProofFieldValidation(t *testing.T) {
 	require.NoError(t, err)
 	wire, err := proof.MarshalBinary()
 	require.NoError(t, err)
+
+	// Verify normally rejects malformed encodings before the range reduction
+	// and inner-product verifier see them. Exercise both steps directly and
+	// check that rejected inputs contribute no terms to the batch.
+	point, err := decodeCommitment(commitments[0])
+	require.NoError(t, err)
+	points := []*edwards25519.Point{point}
+	accumulate := func(v *batchVerifier, candidate *Proof) bool {
+		tr := startTranscript(points)
+		data, err := computeRange(points, tr, candidate.A)
+		if err != nil {
+			return false
+		}
+		return v.accumulateWeighted(data.aHat, &data.y, tr, candidate, scalarOne)
+	}
+	var control batchVerifier
+	require.True(t, accumulate(&control, proof))
+	require.True(t, control.verify())
+	checkRejected := func(t *testing.T, candidate *Proof) {
+		t.Helper()
+		var v batchVerifier
+		require.False(t, accumulate(&v, candidate))
+		require.Equal(t, batchVerifier{}, v)
+	}
 
 	// y = 2 has no corresponding x. The identity with its sign bit set
 	// decodes in edwards25519 but is not a canonical encoding of x = 0.
@@ -72,7 +97,17 @@ func TestProofFieldValidation(t *testing.T) {
 			ok, err := VerifyBatch([]BatchItem{{Proof: decoded, Commitments: commitments}})
 			require.NoError(t, err)
 			require.False(t, ok)
+			checkRejected(t, decoded)
 		})
+	}
+
+	// Keep L and R equally long and every point canonical to isolate the
+	// lower and upper bounds on the number of folds.
+	for _, rounds := range []int{minRounds - 1, maxRounds + 1} {
+		malformed := *proof
+		malformed.L = slices.Repeat(proof.L[:1], rounds)
+		malformed.R = slices.Repeat(proof.R[:1], rounds)
+		checkRejected(t, &malformed)
 	}
 }
 
@@ -108,6 +143,7 @@ func TestStatementBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, proof.Verify(c))
 	var missing *Proof
+	require.ErrorIs(t, missing.validateEncoding(), ErrInvalidProof)
 	require.ErrorIs(t, missing.UnmarshalBinary(nil), ErrInvalidProof)
 	// An explicit fourth identity and implicit zero padding have the same
 	// range equation terms and round count, but different transcripts.
@@ -155,6 +191,25 @@ func TestInnerProductDimensions(t *testing.T) {
 		_, err := proveWeightedInnerProduct(edwards25519.NewIdentityPoint(), scalarOne, a, b,
 			scalarZero, edwards25519.NewScalar(), newScalarSequenceReader())
 		require.ErrorIs(t, err, ErrInvalidProof, "sizes %v", sizes)
+	}
+}
+
+func TestVectorLengthMismatch(t *testing.T) {
+	// Longer right operands would silently lose their last term if the
+	// arithmetic helpers iterated over the left operand without checking.
+	one := scalarVector{*scalarOne}
+	two := scalarVector{*scalarOne, *scalarOne}
+	require.Panics(t, func() { one.addVector(two) })
+	require.Panics(t, func() { one.addVectorTimes(two, scalarOne) })
+	require.Panics(t, func() { weightedInnerProduct(one, two, one) })
+	require.Panics(t, func() { weightedInnerProduct(one, one, two) })
+
+	scalars := []*edwards25519.Scalar{scalarOne}
+	points := []*edwards25519.Point{edwards25519.NewGeneratorPoint(), loadGenerators().value}
+	for _, constantTime := range []bool{true, false} {
+		require.PanicsWithValue(t, "bulletproofs+: multiscalar length mismatch", func() {
+			multiScalar(constantTime, scalars, points)
+		})
 	}
 }
 

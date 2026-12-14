@@ -45,3 +45,11 @@ processing before testing the final verification equation. Both the main and
 P2Pool interoperability tests cover individual proofs, single-item batches,
 and mixed batches with an invalid proof first, middle, or last. Valid boundary
 proofs provide positive controls.
+
+For all four invalid fixtures, `TestMoneroOutOfRangeFixtures` also checks the
+exact curve point computed by Monero. To reproduce each point, verify the
+fixture alone in a test build with the [verification weight](https://github.com/monero-project/monero/blob/4f92268d7c16741cfb41e5bbe2aa46cc260a9ea5/src/ringct/bulletproofs_plus.cc#L922-L926)
+set to one. Record the compressed result of the [final multiexponentiation](https://github.com/monero-project/monero/blob/4f92268d7c16741cfb41e5bbe2aa46cc260a9ea5/src/ringct/bulletproofs_plus.cc#L1089-L1097)
+before the identity check. Monero v0.18.5.1 and v0.18.5.5 produced identical
+points. The Go test subtracts each reference point from its own result and
+checks that the difference is the identity.

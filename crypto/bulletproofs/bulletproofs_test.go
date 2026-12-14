@@ -2,7 +2,9 @@ package bulletproofs
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -62,6 +64,89 @@ func TestMoneroValidBoundaries(t *testing.T) {
 	}
 }
 
+func randomProof(t *testing.T, count int) BatchItem {
+	t.Helper()
+	values := make([]uint64, count)
+	require.NoError(t, binary.Read(rand.Reader, binary.LittleEndian, values))
+	blindings := make([]Scalar, count)
+	for i := range blindings {
+		blind, err := RandomScalar(nil)
+		require.NoError(t, err)
+		blindings[i] = blind
+	}
+
+	proof, commitments, err := Prove(values, blindings, nil)
+	require.NoError(t, err, "count=%d", count)
+	require.Len(t, commitments, count)
+	for i, value := range values {
+		want, err := Commit(value, blindings[i])
+		require.NoError(t, err)
+		require.Equal(t, want, commitments[i], "count=%d output=%d", count, i)
+	}
+	return BatchItem{Proof: proof, Commitments: commitments}
+}
+
+func TestMoneroValidRandom(t *testing.T) {
+	for i := range 8 {
+		item := randomProof(t, 1)
+		require.True(t, item.Proof.Verify(item.Commitments), "trial=%d", i)
+	}
+}
+
+func TestMoneroValidMultiRandom(t *testing.T) {
+	for count := 2; count <= 9; count++ {
+		item := randomProof(t, count)
+		require.True(t, item.Proof.Verify(item.Commitments), "count=%d", count)
+	}
+}
+
+func TestMoneroValidAggregatedRandom(t *testing.T) {
+	// Monero's valid_aggregated verifies a fresh set of eight proofs together.
+	items := make([]BatchItem, 8)
+	for i := range items {
+		items[i] = randomProof(t, i+2)
+	}
+	valid, err := VerifyBatch(items)
+	require.NoError(t, err)
+	require.True(t, valid)
+}
+
+func TestMoneroFullWidthScalars(t *testing.T) {
+	// Monero v0.18.5.1 and v0.18.5.5 produced the same commitments and
+	// serialized proof with these raw bytes as input to random32_unbiased.
+	// SHA-256 of the single byte 0x06 exceeds the rejection threshold,
+	// so the prover consumes 22 candidates for 21 nonzero scalars.
+	var random bytes.Buffer
+	for i := range 22 {
+		candidate := sha256.Sum256([]byte{byte(i)})
+		random.Write(candidate[:])
+	}
+	last := testScalarOrder
+	last[0]--
+	values := []uint64{0, 1 << 63, math.MaxUint64}
+	blindings := []Scalar{{}, last, {31: 0x08}}
+	proof, commitments, err := Prove(values, blindings, &random)
+	require.NoError(t, err)
+	require.Zero(t, random.Len())
+	wantCommitments := [...]string{
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"2aedf5c475c635b72beca9a12e76caeac7a7197bcdfb9f9bc1990bdc9ca9580b",
+		"b52fedd0cd4e0c6edc65a869649c0f23c48f1793cea3df1aafac94b4a625143a",
+	}
+	require.Len(t, commitments, len(wantCommitments))
+	for i, want := range wantCommitments {
+		require.Equal(t, want, hex.EncodeToString(commitments[i][:]))
+		commitment, err := Commit(values[i], blindings[i])
+		require.NoError(t, err)
+		require.Equal(t, commitments[i], commitment)
+	}
+	encoded, err := proof.MarshalBinary()
+	require.NoError(t, err)
+	digest := sha256.Sum256(encoded)
+	require.Equal(t, "931086b47ffc226cfaf166bc959ca14b594e677d8ab0e4994e782ec13f5337c0", hex.EncodeToString(digest[:]))
+	require.True(t, proof.Verify(commitments))
+}
+
 func TestMoneroValidAggregated(t *testing.T) {
 	// Monero v0.18.5.1 (serialization::dump_binary) and P2Pool consensus
 	// v5.0.10 produced identical bytes for these witnesses and scalar stream.
@@ -99,6 +184,27 @@ func TestMoneroValidAggregated(t *testing.T) {
 		digest := sha256.Sum256(encoded)
 		require.Equal(t, wantProofDigests[count-1], hex.EncodeToString(digest[:]), "count=%d", count)
 	}
+}
+
+func TestMoneroTooManyOutputs(t *testing.T) {
+	// Mirror Monero's invalid_too_many_outputs. Extend both round vectors
+	// so the round count is consistent with 17 commitments.
+	blindings := make([]Scalar, 16)
+	for i := range blindings {
+		blindings[i] = testBlind(byte(i + 1))
+	}
+	proof, commitments, err := Prove(make([]uint64, 16), blindings, newScalarSequenceReader())
+	require.NoError(t, err)
+	require.True(t, proof.Verify(commitments))
+	commitments = append(commitments, commitments[len(commitments)-1])
+	proof.L = append(proof.L, proof.L[len(proof.L)-1])
+	proof.R = append(proof.R, proof.R[len(proof.R)-1])
+	require.False(t, proof.Verify(commitments))
+	valid, err := VerifyBatch([]BatchItem{{Proof: proof, Commitments: commitments}})
+	require.NoError(t, err)
+	require.False(t, valid)
+	_, err = proof.MarshalBinary()
+	require.ErrorIs(t, err, ErrInvalidProof)
 }
 
 func bitsForPaddedCount(count int) int {
@@ -143,6 +249,8 @@ func TestMoneroTorsionMutationsRejected(t *testing.T) {
 		require.NoError(t, err)
 		torsion, err := edwards25519.NewIdentityPoint().SetBytes(torsionBytes)
 		require.NoError(t, err)
+		_, err = decodeCommitment(Commitment(torsionBytes))
+		require.ErrorIs(t, err, ErrInvalidPoint, "torsion element %s", encoded)
 
 		mutate := func(point EncodedPoint) EncodedPoint {
 			decoded, err := decodeCanonicalPoint(point)

@@ -34,17 +34,30 @@ func TestMoneroOutOfRangeFixtures(t *testing.T) {
 	// public uint64 prover cannot, so the proof bodies come from the reference
 	// implementation unchanged. Both wide values are canonical field scalars.
 	type expectation struct {
-		count       int
-		invalidAt   int
-		invalidByte int
+		count         int
+		invalidAt     int
+		invalidByte   int
+		equationPoint string
 	}
 	expected := map[string]expectation{
-		"valid_zero":         {count: 1, invalidAt: -1},
-		"valid_max":          {count: 1, invalidAt: -1},
-		"invalid_8":          {count: 1, invalidAt: 0, invalidByte: 8},
-		"invalid_31":         {count: 1, invalidAt: 0, invalidByte: 31},
-		"invalid_8_padded":   {count: 3, invalidAt: 1, invalidByte: 8},
-		"invalid_31_maximum": {count: MaxCommitments, invalidAt: MaxCommitments - 1, invalidByte: 31},
+		"valid_zero": {count: 1, invalidAt: -1},
+		"valid_max":  {count: 1, invalidAt: -1},
+		"invalid_8": {
+			count: 1, invalidAt: 0, invalidByte: 8,
+			equationPoint: "15c731165a3898eabdf44d7780924d4d677959a1001d9adfc5d1f8efc1cf8fb1",
+		},
+		"invalid_31": {
+			count: 1, invalidAt: 0, invalidByte: 31,
+			equationPoint: "732e7f44902ebe9b421162f5a7d354bad7636339868be5cde2c2a1894bb72c83",
+		},
+		"invalid_8_padded": {
+			count: 3, invalidAt: 1, invalidByte: 8,
+			equationPoint: "935e26f0d540c88052750182921ab4793ed457f0149480b9d4bb25e29646c119",
+		},
+		"invalid_31_maximum": {
+			count: MaxCommitments, invalidAt: MaxCommitments - 1, invalidByte: 31,
+			equationPoint: "f4b26228534978aa5bc77fbfa022fae2ccbe5f1cd66ae494ac3b78698b23c410",
+		},
 	}
 	require.Len(t, fixtures.Cases, len(expected))
 
@@ -128,6 +141,16 @@ func TestMoneroOutOfRangeFixtures(t *testing.T) {
 			verifier := new(batchVerifier)
 			require.True(t, verifier.accumulate(item, scalarOne))
 			require.Equal(t, fixture.Valid, verifier.verify())
+			if !fixture.Valid {
+				// Subtract Monero's final point for the same proof with weight
+				// one. The difference must be the identity even on rejection.
+				encoded, err := hex.DecodeString(want.equationPoint)
+				require.NoError(t, err)
+				point, err := new(edwards25519.Point).SetBytes(encoded)
+				require.NoError(t, err)
+				verifier.addOther(new(edwards25519.Scalar).Negate(scalarOne), point)
+				require.True(t, verifier.verify(), "verification equation differs from Monero")
+			}
 			require.Equal(t, fixture.Valid, proof.Verify(commitments))
 			valid, err := VerifyBatch([]BatchItem{item})
 			require.NoError(t, err)
