@@ -59,17 +59,19 @@ func TestCosiPrecommitmentRotation(t *testing.T) {
 	}
 	require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
 	require.Len(t, chain.CosiRandoms, cosiPrecommitmentBatch)
-	require.Len(t, chain.previousCosiRandoms, cosiPrecommitmentBatch/4)
-	for k, nonce := range chain.previousCosiRandoms {
-		// A delayed challenge can consume a previous commitment exactly once.
-		h := crypto.Hash{42}
+	require.Len(t, chain.retainedCosiRandoms, cosiPrecommitmentBatch/4)
+
+	// Unused pairs from the first batch must not delay the next refill.
+	for k, nonce := range chain.CosiRandoms {
+		if len(chain.CosiRandoms) == cosiPrecommitmentBatch/4 {
+			break
+		}
+		h := crypto.Hash{2, byte(len(chain.CosiRandoms))}
 		require.Same(t, nonce, chain.cosiRetrieveRandom(h, peer, &k))
-		require.Same(t, nonce, chain.cosiRetrieveRandom(h, peer, &k))
-		require.Nil(t, chain.cosiRetrieveRandom(crypto.Hash{43}, peer, &k))
-		break
 	}
-	require.Len(t, chain.previousCosiRandoms, cosiPrecommitmentBatch/4-1)
+	require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(full))
 	require.Len(t, chain.CosiRandoms, cosiPrecommitmentBatch)
+	require.Len(t, chain.retainedCosiRandoms, cosiPrecommitmentBatch/2)
 }
 
 func TestCosiPrecommitmentAnnouncementRefill(t *testing.T) {
@@ -96,7 +98,72 @@ func TestCosiPrecommitmentAnnouncementRefill(t *testing.T) {
 		require.Len(t, chain.CosiRandoms, 53)
 		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
 		require.Len(t, chain.CosiRandoms, 64)
-		require.Len(t, chain.previousCosiRandoms, 53)
+		require.Len(t, chain.retainedCosiRandoms, 53)
+	})
+}
+
+func TestCosiPrecommitmentDelayedChallenge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chain := newPrecommitmentChain(t)
+		peer := chain.ChainId
+		announcement := &CosiAction{Action: CosiActionExternalAnnouncement, PeerId: peer}
+		require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+
+		// The proposer has selected a pair, but earlier announcements are
+		// still arriving while it waits for the other signers.
+		var pair crypto.CosiCommitment
+		for k := range chain.CosiRandoms {
+			pair = k
+			break
+		}
+		nonce := chain.CosiRandoms[pair]
+		require.NotNil(t, nonce)
+		for range 2 {
+			time.Sleep(cosiPrecommitmentCooldown)
+			require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+		}
+
+		snap := crypto.Hash{1}
+		require.Same(t, nonce, chain.cosiRetrieveRandom(snap, peer, &pair))
+		require.Same(t, nonce, chain.cosiRetrieveRandom(snap, peer, &pair))
+		require.Nil(t, chain.cosiRetrieveRandom(crypto.Hash{2}, peer, &pair))
+		require.NotContains(t, chain.retainedCosiRandoms, pair)
+		require.Len(t, chain.retainedCosiRandoms, 2*cosiPrecommitmentBatch-1)
+		require.Equal(t, len(chain.retainedCosiRandoms), chain.retainedRandomsOrder.Len())
+		require.Len(t, chain.CosiRandoms, cosiPrecommitmentBatch)
+	})
+}
+
+func TestCosiPrecommitmentRetentionLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chain := newPrecommitmentChain(t)
+		announcement := &CosiAction{Action: CosiActionExternalAnnouncement, PeerId: chain.ChainId}
+		refresh := func() {
+			t.Helper()
+			require.NoError(t, chain.cosiPrepareRandomsAndSendCommitments(announcement))
+			time.Sleep(cosiPrecommitmentCooldown)
+		}
+		refresh()
+		first := chain.CosiRandoms
+		for range cosiUnusedNonceLimit / cosiPrecommitmentBatch {
+			refresh()
+		}
+		require.Len(t, chain.retainedCosiRandoms, cosiUnusedNonceLimit)
+		for k := range first {
+			require.Contains(t, chain.retainedCosiRandoms, k)
+		}
+
+		// At capacity, one more full batch displaces only the oldest batch.
+		last := chain.CosiRandoms
+		refresh()
+		require.Len(t, chain.retainedCosiRandoms, cosiUnusedNonceLimit)
+		require.Equal(t, cosiUnusedNonceLimit, chain.retainedRandomsOrder.Len())
+		for k := range first {
+			require.Nil(t, chain.cosiRetrieveRandom(crypto.Hash{1}, chain.ChainId, &k))
+		}
+		for k := range last {
+			require.Contains(t, chain.retainedCosiRandoms, k)
+		}
 	})
 }
 

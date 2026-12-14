@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,6 +31,7 @@ const (
 const (
 	cosiPrecommitmentBatch    = 64
 	cosiPrecommitmentCooldown = 250 * time.Millisecond
+	cosiUnusedNonceLimit      = 1024
 )
 
 type CosiAction struct {
@@ -1190,18 +1192,36 @@ func (chain *Chain) cosiRetrieveRandom(snap crypto.Hash, peerId crypto.Hash, cha
 	if nonce != nil && *nonce.Public() == *challenge {
 		return nonce
 	}
-	cm := chain.CosiRandoms
-	nonce = cm[*challenge]
-	if nonce == nil {
-		cm = chain.previousCosiRandoms
-		nonce = cm[*challenge]
-	}
-	if nonce == nil {
+	nonce = chain.CosiRandoms[*challenge]
+	if nonce != nil {
+		delete(chain.CosiRandoms, *challenge)
+	} else if e := chain.retainedCosiRandoms[*challenge]; e != nil {
+		nonce = chain.retainedRandomsOrder.Remove(e).(*crypto.CosiNonce)
+		delete(chain.retainedCosiRandoms, *challenge)
+	} else {
 		return nil
 	}
 	chain.retainUsedCosiNonce(snap, nonce)
-	delete(cm, *challenge)
 	return nonce
+}
+
+// A proposer can still be collecting votes for a pair from several batches
+// ago. Keep those pairs separate so only the latest batch controls refills.
+func (chain *Chain) retainUnusedCosiNonces() {
+	if len(chain.CosiRandoms) == 0 {
+		return
+	}
+	if chain.retainedCosiRandoms == nil {
+		chain.retainedCosiRandoms = make(map[crypto.CosiCommitment]*list.Element)
+	}
+	order := &chain.retainedRandomsOrder
+	for k, nonce := range chain.CosiRandoms {
+		if order.Len() >= cosiUnusedNonceLimit {
+			oldest := order.Remove(order.Front()).(*crypto.CosiNonce)
+			delete(chain.retainedCosiRandoms, *oldest.Public())
+		}
+		chain.retainedCosiRandoms[k] = order.PushBack(nonce)
+	}
 }
 
 func (chain *Chain) retainUsedCosiNonce(snapshot crypto.Hash, nonce *crypto.CosiNonce) {
@@ -1240,9 +1260,7 @@ func (chain *Chain) cosiPrepareRandomsAndSendCommitments(m *CosiAction) error {
 		return nil
 	}
 
-	// The proposer replaces its list on receipt. Keep the previous list for
-	// challenges in flight, without counting it toward the refill threshold.
-	chain.previousCosiRandoms = chain.CosiRandoms
+	chain.retainUnusedCosiNonces()
 	chain.CosiRandoms = make(map[crypto.CosiCommitment]*crypto.CosiNonce, cosiPrecommitmentBatch)
 	commitments := make([]*crypto.CosiCommitment, cosiPrecommitmentBatch)
 	for i := range commitments {

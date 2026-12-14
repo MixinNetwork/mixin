@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"container/list"
 	"fmt"
 	"slices"
 	"sync"
@@ -58,7 +59,8 @@ type Chain struct {
 	proposalReserve atomic.Uint64
 
 	CosiRandoms          map[crypto.CosiCommitment]*crypto.CosiNonce
-	previousCosiRandoms  map[crypto.CosiCommitment]*crypto.CosiNonce
+	retainedCosiRandoms  map[crypto.CosiCommitment]*list.Element
+	retainedRandomsOrder list.List
 	UsedRandoms          map[crypto.Hash]*crypto.CosiNonce
 	usedRandomsOrder     []crypto.Hash
 	CosiCommitments      map[crypto.Hash][]*crypto.CosiCommitment

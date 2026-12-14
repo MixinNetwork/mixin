@@ -486,7 +486,9 @@ Validators can publish nonce commitments in advance. A proposer with a usable pr
 
 The validator removes each matched nonce from its pool and retains a snapshot-to-nonce binding for retries. The first aggregate challenge permanently binds the nonce. An identical retry may reuse the cached response. The validator rejects a different challenge to prevent private-key disclosure. Both the proposer’s commitment history and the validator’s retry history evict the oldest entries first.
 
-A validator generates 64 commitment pairs per proposer and refills the pool when 16 or fewer remain after a full challenge. An ordinary announcement indicates that the proposer had no usable pair. If the validator still has more than 16 pairs, it sends a fresh batch on the next valid announcement at least 250 ms after the last batch. It keeps unused pairs from the immediately preceding batch for challenges already in transit.
+A validator generates 64 commitment pairs per proposer and refills the pool when 16 or fewer remain in the latest batch after a full challenge. An ordinary announcement indicates that the proposer had no usable pair. If the latest batch still has more than 16 pairs, the validator sends a fresh batch on the next valid announcement at least 250 ms after the last batch.
+
+The proposer may still be collecting votes for a commitment from an earlier batch. For each proposer, the validator keeps up to 1,024 unused nonce pairs from earlier batches, evicting the oldest entries first. Matching a delayed challenge removes the pair from this history and binds it to the snapshot for retries.
 
 The proposer first sends ordinary announcements to eligible peers without a usable precommitment, while the snapshot is still unsigned. The chain loop then validates cached commitments directly, bypassing the shared action queue. It stops consuming them when the accepted commitments reach the signing threshold. The proposer checks the live transaction state before signing the challenge and again before aggregating the final response. It verifies each individual response against the signing session.
 
@@ -764,6 +766,7 @@ These parameters bound resource consumption and define the implementation descri
 | Signers represented by CoSi mask | Up to 64 |
 | CoSi actions buffered per chain | 256 |
 | Precommitments generated per refresh | 64 |
+| Unused nonce pairs retained from earlier batches per proposer | 1,024 |
 | Precommitments accepted in one message | Up to 1,024 |
 | Remembered precommitment pairs per proposer | 1,048,576 |
 | Retained snapshot-to-nonce retry bindings | 131,072 |
