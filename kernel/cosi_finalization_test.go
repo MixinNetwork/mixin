@@ -100,6 +100,39 @@ func TestCosiPrecommitmentAnnouncementRefill(t *testing.T) {
 	})
 }
 
+func TestCosiPrecommitmentDuplicateList(t *testing.T) {
+	node := &Node{IdForNetwork: crypto.Hash{1}, Epoch: clock.NowUnixNano()}
+	chain := &Chain{
+		node:               node,
+		ChainId:            node.IdForNetwork,
+		CosiCommitments:    make(map[crypto.Hash][]*crypto.CosiCommitment),
+		CosiCommunicatedAt: make(map[crypto.Hash]time.Time),
+	}
+	peer := crypto.Hash{2}
+	first := crypto.CosiCommitNonce(crypto.RandReader()).Public()
+	unused := crypto.CosiCommitNonce(crypto.RandReader()).Public()
+	fresh := crypto.CosiCommitNonce(crypto.RandReader()).Public()
+	old := &CosiAction{PeerId: peer, Commitments: []*crypto.CosiCommitment{first, unused}}
+	require.NoError(t, chain.cosiAddCommitments(old))
+	require.Equal(t, first, chain.cosiPopCommitment(peer))
+	current := &CosiAction{PeerId: peer, Commitments: []*crypto.CosiCommitment{fresh, fresh}}
+	require.NoError(t, chain.cosiAddCommitments(current))
+	require.Equal(t, []*crypto.CosiCommitment{fresh}, chain.CosiCommitments[peer])
+
+	// Neither a replaced list nor a duplicate of the current list can
+	// change the available pairs or refresh the timestamp.
+	received := clock.Now().Add(-time.Second)
+	chain.CosiCommunicatedAt[peer] = received
+	require.NoError(t, chain.cosiAddCommitments(old))
+	require.Equal(t, []*crypto.CosiCommitment{fresh}, chain.CosiCommitments[peer])
+	require.Equal(t, received, chain.CosiCommunicatedAt[peer])
+	require.NoError(t, chain.cosiAddCommitments(current))
+	require.Equal(t, received, chain.CosiCommunicatedAt[peer])
+	require.Equal(t, fresh, chain.cosiPopCommitment(peer))
+	require.NoError(t, chain.cosiAddCommitments(current))
+	require.Nil(t, chain.cosiPopCommitment(peer))
+}
+
 func TestFinalizationRetainsForwardingPeer(t *testing.T) {
 	cache, err := util.NewCacheStore(1 << 20)
 	require.NoError(t, err)

@@ -482,7 +482,9 @@ sequenceDiagram
     V->>L: Atomically persist finalization
 ```
 
-Validators can pre-publish nonce commitments. When the proposer has a usable precommitment, it can begin with a full challenge rather than waiting for a fresh announcement/commitment round trip. Each nonce handle is single-use: the first aggregate challenge permanently binds it, an identical retry may reuse the cached response, and a different challenge is rejected to prevent private-key disclosure. Consumed commitment keys and snapshot-to-nonce retry bindings are retained in bounded insertion-order histories; the consumed nonce itself is removed from the active precommitment pool.
+Validators can publish nonce commitments in advance. A proposer with a usable precommitment can send a full challenge immediately, saving the announcement and commitment round trip. The proposer records each pair on receipt, including pairs it never uses. A list containing only remembered pairs leaves the active list and its timestamp unchanged.
+
+The validator removes each matched nonce from its pool and retains a snapshot-to-nonce binding for retries. The first aggregate challenge permanently binds the nonce. An identical retry may reuse the cached response. The validator rejects a different challenge to prevent private-key disclosure. Both the proposer’s commitment history and the validator’s retry history evict the oldest entries first.
 
 A validator generates 64 commitment pairs per proposer and refills the pool when 16 or fewer remain after a full challenge. An ordinary announcement indicates that the proposer had no usable pair. If the validator still has more than 16 pairs, it sends a fresh batch on the next valid announcement at least 250 ms after the last batch. It keeps unused pairs from the immediately preceding batch for challenges already in transit.
 
@@ -763,7 +765,7 @@ These parameters bound resource consumption and define the implementation descri
 | CoSi actions buffered per chain | 256 |
 | Precommitments generated per refresh | 64 |
 | Precommitments accepted in one message | Up to 1,024 |
-| Retained used precommitment keys | 1,048,576 |
+| Remembered precommitment pairs per proposer | 1,048,576 |
 | Retained snapshot-to-nonce retry bindings | 131,072 |
 | Later accepted node enters threshold base | More than 30 seconds after acceptance |
 | Non-genesis signer maturity | More than 12 hours |

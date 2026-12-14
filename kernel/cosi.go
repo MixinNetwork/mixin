@@ -1122,26 +1122,27 @@ func (chain *Chain) cosiPopCommitment(peerId crypto.Hash) *crypto.CosiCommitment
 	}
 	commitment := commitments[0]
 	chain.CosiCommitments[peerId] = commitments[1:]
-	chain.markCosiCommitmentUsed(*commitment)
 	return commitment
 }
 
-func (chain *Chain) markCosiCommitmentUsed(commitment crypto.CosiCommitment) {
+// Remember pairs on receipt so a delayed copy of a replaced list cannot
+// restore its unused tail after the verifier has discarded those nonces.
+func (chain *Chain) rememberCosiCommitment(commitment crypto.CosiCommitment) bool {
 	const maximumRetainedCommitments = 1024 * 1024
 	if chain.UsedCommitments == nil {
 		chain.UsedCommitments = make(map[crypto.CosiCommitment]bool)
 	}
 	if chain.UsedCommitments[commitment] {
-		return
+		return false
 	}
 	chain.UsedCommitments[commitment] = true
 	chain.usedCommitmentsOrder = append(chain.usedCommitmentsOrder, commitment)
-	if len(chain.usedCommitmentsOrder) <= maximumRetainedCommitments {
-		return
+	if len(chain.usedCommitmentsOrder) > maximumRetainedCommitments {
+		oldest := chain.usedCommitmentsOrder[0]
+		chain.usedCommitmentsOrder = chain.usedCommitmentsOrder[1:]
+		delete(chain.UsedCommitments, oldest)
 	}
-	oldest := chain.usedCommitmentsOrder[0]
-	chain.usedCommitmentsOrder = chain.usedCommitmentsOrder[1:]
-	delete(chain.UsedCommitments, oldest)
+	return true
 }
 
 func (chain *Chain) cosiAddCommitments(m *CosiAction) error {
@@ -1154,16 +1155,18 @@ func (chain *Chain) cosiAddCommitments(m *CosiAction) error {
 	if rn := chain.node.GetRemovingOrSlashingNode(m.PeerId); rn != nil {
 		return nil
 	}
-	chain.CosiCommunicatedAt[m.PeerId] = clock.Now()
 	var commitments []*crypto.CosiCommitment
 	for _, k := range m.Commitments {
-		if !chain.UsedCommitments[*k] {
+		if chain.rememberCosiCommitment(*k) {
 			commitments = append(commitments, k)
 		}
 	}
 	logger.Verbosef("cosiAddCommitments(%s, %d) => %d %d",
 		m.PeerId, len(m.Commitments), len(commitments), len(chain.UsedCommitments))
-	chain.CosiCommitments[m.PeerId] = commitments
+	if len(commitments) > 0 {
+		chain.CosiCommunicatedAt[m.PeerId] = clock.Now()
+		chain.CosiCommitments[m.PeerId] = commitments
+	}
 	return nil
 }
 
