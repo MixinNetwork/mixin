@@ -488,7 +488,7 @@ The validator removes each matched nonce from its pool and retains a snapshot-to
 
 A validator generates 64 commitment pairs per proposer and refills the pool when 16 or fewer remain after a full challenge. An ordinary announcement indicates that the proposer had no usable pair. If the validator still has more than 16 pairs, it sends a fresh batch on the next valid announcement at least 250 ms after the last batch. It keeps unused pairs from the immediately preceding batch for challenges already in transit.
 
-The proposer consumes only enough fresh precommitments to reach the signing threshold. It checks the live transaction state before signing the challenge and again before aggregating the final response. It verifies each individual response against the signing session.
+The proposer first sends ordinary announcements to eligible peers without a usable precommitment, while the snapshot is still unsigned. The chain loop then validates cached commitments directly, bypassing the shared action queue. It stops consuming them when the accepted commitments reach the signing threshold. The proposer checks the live transaction state before signing the challenge and again before aggregating the final response. It verifies each individual response against the signing session.
 
 Before a full challenge reaches chain lookup or precommitment handling, P2P verifies the leader's separate signature over the complete original payload. A CoSi response checked against a leader commitment supplied in that same message cannot by itself establish the leader's identity. The outer signature supplies that authentication; it does not replace the inner CoSi checks or transaction validation.
 

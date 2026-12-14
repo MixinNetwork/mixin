@@ -522,8 +522,11 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 	}
 	agg.Commitments[cd.CN.ConsensusIndex] = R
 	chain.CosiAggregators[s.Hash] = agg
+
+	// Send ordinary announcements before a cached commitment can put
+	// the challenge signature on the snapshot.
 	nodes := chain.node.cosiAcceptedNodesListShuffle(s.Timestamp)
-	needed := chain.node.ConsensusThreshold(s.Timestamp, false) - len(agg.Commitments)
+	precommitted := nodes[:0]
 	recent := clock.Now().Add(-time.Duration(config.SnapshotRoundGap) * 10)
 	for _, cn := range nodes {
 		peerId := cn.IdForNetwork
@@ -545,9 +548,18 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 			}
 			continue
 		}
-		// Don't consume a peer's one-time commitment for a vote that would
-		// be discarded after reaching the threshold.
-		if needed <= 0 || chain.node.GetRemovingOrSlashingNode(peerId) != nil {
+		precommitted = append(precommitted, cn)
+	}
+
+	// The chain loop already owns this proposal. Apply cached votes here
+	// so a full queue cannot drop a commitment after we consume it.
+	threshold := chain.node.ConsensusThreshold(s.Timestamp, false)
+	for _, cn := range precommitted {
+		if len(agg.Commitments) >= threshold {
+			break
+		}
+		peerId := cn.IdForNetwork
+		if chain.node.GetRemovingOrSlashingNode(peerId) != nil {
 			continue
 		}
 		cam := &CosiAction{
@@ -557,12 +569,9 @@ func (chain *Chain) cosiSendAnnouncement(m *CosiAction) error {
 			Commitment:   chain.cosiPopCommitment(peerId),
 			Snapshot:     s,
 		}
-		err = chain.AppendCosiAction(cam)
-		if err != nil {
-			logger.Verbosef("cosiSendAnnouncement AppendCosiAction(%s, %s) ERROR %v\n", peerId, s.Hash, err)
-			continue
+		if err := chain.cosiHandleAction(cam); err != nil {
+			return err
 		}
-		needed--
 	}
 	return nil
 }
