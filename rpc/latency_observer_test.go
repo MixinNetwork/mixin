@@ -32,8 +32,15 @@ func TestSnapshotPersistenceObservation(t *testing.T) {
 	snap := &common.SnapshotWithTopologicalOrder{Snapshot: &common.Snapshot{Transactions: []crypto.Hash{hash}}}
 	db := &snapshotWriteStub{}
 	store := &observedSnapshotStore{Store: db, observer: obs, index: (int(hash[0]) + 1) % NODES}
+	db.err = errors.New("write failed")
+	require.ErrorIs(t, store.WriteSnapshot(snap, nil), db.err)
+	_, ok := obs.firstPersisted.Load(hash)
+	require.False(t, ok)
+	db.err = nil
 	require.NoError(t, store.WriteSnapshot(snap, nil))
-	_, ok := obs.persisted.Load(hash)
+	first, ok := obs.firstPersisted.Load(hash)
+	require.True(t, ok)
+	_, ok = obs.persisted.Load(hash)
 	require.False(t, ok)
 
 	store.index = int(hash[0]) % NODES
@@ -46,7 +53,12 @@ func TestSnapshotPersistenceObservation(t *testing.T) {
 	d, ok := obs.persisted.Load(hash)
 	require.True(t, ok)
 	require.GreaterOrEqual(t, d.(time.Duration), time.Second)
+	require.GreaterOrEqual(t, d.(time.Duration), first.(time.Duration))
+	got, _ := obs.firstPersisted.Load(hash)
+	require.Equal(t, first, got)
 	obs.finish(vers)
+	_, ok = obs.firstPersisted.Load(hash)
+	require.False(t, ok)
 	_, ok = obs.persisted.Load(hash)
 	require.False(t, ok)
 }

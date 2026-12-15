@@ -293,7 +293,7 @@ $$
 
 A round can therefore contain several separately finalized snapshots, and each snapshot may contain several transactions. The round boundary is a graph and synchronization unit, not the transaction batch itself.
 
-The local proposal scheduler initially reserves the last 600 ms of a round for pending CoSi exchanges. After each successful local proposal it targets twice the measured time from proposal to persistence, bounded between 100 and 600 ms. The reserve can grow immediately and shrinks by at most one eighth per success. This keeps busy chains available later in the round when all chains would otherwise pause together. Before moving to the next round, the proposer gives each unfinished exchange its original 600 ms completion allowance. Each new round starts with the full reserve. Estimates for remote chains also use 600 ms. These scheduling decisions leave the three-second timestamp rule for received snapshots unchanged.
+The local proposal scheduler initially reserves the last 600 ms of a round for pending CoSi exchanges. After each successful local proposal it targets the measured time from proposal to persistence, bounded between 100 and 600 ms. The reserve can grow immediately and shrinks by at most one eighth per success. This keeps busy chains available later in the round when all chains would otherwise pause together. Before moving to the next round, the proposer gives each unfinished exchange its original 600 ms completion allowance. Each new round starts with the full reserve. Estimates for remote chains also use 600 ms. These scheduling decisions leave the three-second timestamp rule for received snapshots unchanged.
 
 ### 5.2 Round commitment
 
@@ -409,6 +409,8 @@ This published view contains those four fields only. Each chain processes incomi
 Inbound snapshot messages cannot allocate chains for arbitrary identifiers. A chain is reused if it already exists, but a new chain is created only for the local node or an identifier present in ledger-derived node history. Announcement and finalization ingress discard messages whose chain lookup is rejected.
 
 ### 6.4 P2P transport and relaying
+
+The sender drains up to 16 messages from each of two priority queues, serving high priority first. When the previous send took at least 10 ms, the sender can wait 2 ms to collect more messages. It does this once per batch, only if a relay envelope leads either queue and neither queue has reached its batch limit. QUIC can carry several complete frames in a single write of up to 64 KiB. Larger messages retain their separate header and payload writes.
 
 P2P streams use QUIC with TLS transport encryption. The TLS configuration uses an ephemeral self-signed certificate, so certificate PKI does not define node identity. The connecting consumer sends a signed authentication message, and the listener sends a reciprocal message addressed to that consumer. Each side verifies the timestamp, recipient, public spend key, and signature, derives the sender's network-scoped ID, and retains the verified key before publishing the peer in a neighbor map. An outbound connection also requires the reply's ID to match its configured relayer ID and its signed role to identify a relayer.
 
@@ -623,12 +625,19 @@ The local consensus test exercises two eight-node relay configurations. The foll
 CGO_ENABLED=0 ELECTION=false INPUT=1000 MIXIN_TX_SNAPSHOT_TRACE=1 go test -count=1 -timeout=7m -run '^TestConsensus$' -v ./rpc
 ```
 
-For each transaction the test starts the timer immediately before the first RPC submission and selects an observation node from the transaction hash. Retries retain that start time. The test reports two measurements on the same node.
+To measure steady traffic, use the deposits to warm up the network. After checking the deposits across all eight validators, the test submits spends in bursts distributed round-robin across validators. This example sends 25 bursts of 40 spends, 500 ms apart. Each outgoing P2P batch incurs 50 ms of simulated delay per hop. Compare the `INPUT` results separately for each relay configuration.
 
-- `rpc-send->selected-node-persist` ends when the first successful snapshot write containing the transaction returns.
+```sh
+ELECTION=false INPUT=1000 MIXIN_STEADY_BATCH_SIZE=40 MIXIN_P2P_ARTIFICIAL_DELAY=50ms MIXIN_TX_SNAPSHOT_TRACE=1 go test -count=3 -timeout=10m -run '^TestConsensus$' -v ./rpc
+```
+
+For each transaction the test starts the timer immediately before the first RPC submission and selects an observation node from the transaction hash. Retries retain that start time.
+
+- `rpc-send->first-node-persist` ends at the first successful snapshot write containing the transaction on any validator.
+- `rpc-send->selected-node-persist` ends when the selected validator finishes writing the snapshot.
 - `rpc-send->selected-node-snapshot-visible` ends when an RPC poll sees the snapshot. The 200 ms polling interval and the time to sweep a batch can obscure short consensus times.
 
-The kernel trace separates time spent waiting for a local proposal from time spent collecting signatures and persisting it. Set `MIXIN_P2P_ARTIFICIAL_DELAY=20ms` to add delay to each outgoing message batch on each hop. A local test shares one host among the validators, so disk latency and network conditions on deployed nodes can differ substantially.
+The kernel trace separates time spent waiting for a local proposal from time spent collecting signatures and persisting it. The artificial delay blocks the sender once per batch, so the time a message spends waiting for an earlier batch depends on how messages are grouped. A local test shares one host among the validators, so disk latency and network conditions on deployed nodes can differ substantially.
 
 ## 10. Persistence and crash recovery
 

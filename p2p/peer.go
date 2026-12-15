@@ -283,32 +283,57 @@ func (me *Peer) loopSendingStream(p *Peer, consumer Client) (*ChanMsg, error) {
 	defer close(p.ops)
 	defer consumer.Close("loopSendingStream")
 
+	var lastSend time.Duration
 	for !me.closing.Load() && !p.closing.Load() {
-		hm := me.pollRingWithCache(p.highRing, 16)
-		nm := me.pollRingWithCache(p.normalRing, 16)
-		msgs := append(hm, nm...)
-
+		msgs := me.pollSendBatch(p, lastSend)
 		if len(msgs) == 0 {
 			p.waitSendingStream(300 * time.Millisecond)
 			continue
 		}
 
+		start := time.Now()
 		if artificialSendDelay > 0 {
 			// test-only WAN simulation, enabled with MIXIN_P2P_ARTIFICIAL_DELAY
 			time.Sleep(artificialSendDelay)
 		}
-		for _, m := range msgs {
-			err := consumer.Send(m.data)
+		for len(msgs) > 0 {
+			n, err := sendFrames(consumer, msgs)
 			if err != nil {
-				return m, fmt.Errorf("consumer.Send(%s, %d) => %v", p.Address, len(m.data), err)
+				return msgs[0], fmt.Errorf("consumer.Send(%s, %d frames) => %w", p.Address, n, err)
 			}
-			if m.key != nil {
-				me.snapshotsCaches.store(m.key, time.Now())
+			// Only mark frames whose entire write succeeded.
+			sent := time.Now()
+			for _, m := range msgs[:n] {
+				if m.key != nil {
+					me.snapshotsCaches.store(m.key, sent)
+				}
 			}
+			msgs = msgs[n:]
 		}
+		lastSend = time.Since(start)
 	}
 
 	return nil, fmt.Errorf("PEER DONE")
+}
+
+// A relay stream carries votes for many peers. On a slow stream, the first
+// envelope can start a write while the rest of the same burst is still being
+// queued. Give it one short window and preserve the per-priority limits.
+func (me *Peer) pollSendBatch(p *Peer, lastSend time.Duration) []*ChanMsg {
+	const limit = 16
+	high := me.pollRingWithCache(p.highRing, limit)
+	normal := me.pollRingWithCache(p.normalRing, limit)
+	if lastSend >= 10*time.Millisecond && len(high) < limit && len(normal) < limit &&
+		(startsWithRelay(high) || startsWithRelay(normal)) {
+		time.Sleep(2 * time.Millisecond)
+		high = append(high, me.pollRingWithCache(p.highRing, limit-len(high))...)
+		normal = append(normal, me.pollRingWithCache(p.normalRing, limit-len(normal))...)
+	}
+	return append(high, normal...)
+}
+
+func startsWithRelay(msgs []*ChanMsg) bool {
+	return len(msgs) > 0 && len(msgs[0].data) > 0 && msgs[0].data[0] == PeerMessageTypeRelay
 }
 
 func (me *Peer) pollRingWithCache(ring chan *ChanMsg, limit int) []*ChanMsg {

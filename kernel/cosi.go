@@ -370,11 +370,10 @@ func (chain *Chain) proposalWindow() uint64 {
 }
 
 func (chain *Chain) recordProposalDuration(elapsed uint64) {
-	// Allow twice the observed time through persistence. Grow immediately
-	// when the network slows down, and shrink by at most 1/8 per success.
+	// Reserve the observed time through persistence. A late proposal still
+	// gets the full completion allowance before a round transition.
 	previous := config.SnapshotRoundGap - chain.proposalWindow()
-	elapsed = min(elapsed, defaultProposalReserve)
-	reserve := max(2*elapsed, previous*7/8, uint64(100*time.Millisecond))
+	reserve := max(elapsed, previous*7/8, uint64(100*time.Millisecond))
 	chain.proposalReserve.Store(min(reserve, defaultProposalReserve))
 }
 

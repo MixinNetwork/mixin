@@ -35,18 +35,19 @@ var (
 // testConsensus run. A hash is claimed by at most one polling goroutine, and
 // every goroutine is stopped and joined while its RPC servers are still alive.
 type txLatencyObserver struct {
-	tracked   sync.Map // crypto.Hash -> struct{}
-	sendTimes sync.Map // crypto.Hash -> time.Time immediately before the first RPC attempt
-	persisted sync.Map // crypto.Hash -> time.Duration until WriteSnapshot succeeds on the selected node
-	latencies sync.Map // crypto.Hash -> time.Duration until snapshot visibility on the selected node
-	observing sync.Map // crypto.Hash -> struct{}, deduplicates retry observers
-	maxSweep  atomic.Int64
-	stop      chan struct{}
-	wg        sync.WaitGroup
+	tracked        sync.Map // crypto.Hash -> struct{}
+	sendTimes      sync.Map // crypto.Hash -> time.Time immediately before the first RPC attempt
+	firstPersisted sync.Map // crypto.Hash -> time.Duration until the first validator persists a snapshot
+	persisted      sync.Map // crypto.Hash -> time.Duration until WriteSnapshot succeeds on the selected node
+	latencies      sync.Map // crypto.Hash -> time.Duration until snapshot visibility on the selected node
+	observing      sync.Map // crypto.Hash -> struct{}, deduplicates retry observers
+	maxSweep       atomic.Int64
+	stop           chan struct{}
+	wg             sync.WaitGroup
 }
 
-// Observe the same node as the RPC poller, with no polling interval in the
-// persistence measurement. Keep both boundaries so RPC delays stay visible.
+// Observe both the first validator to finish and the node selected by the
+// RPC poller. Neither persistence measurement includes a polling interval.
 type observedSnapshotStore struct {
 	storage.Store
 	observer *txLatencyObserver
@@ -59,10 +60,14 @@ func (s *observedSnapshotStore) WriteSnapshot(snap *common.SnapshotWithTopologic
 	}
 	now := time.Now()
 	for _, h := range snap.Transactions {
+		at, ok := s.observer.sendTimes.Load(h)
+		if !ok {
+			continue
+		}
+		elapsed := now.Sub(at.(time.Time))
+		s.observer.firstPersisted.LoadOrStore(h, elapsed)
 		if int(h[0])%NODES == s.index {
-			if at, ok := s.observer.sendTimes.Load(h); ok {
-				s.observer.persisted.LoadOrStore(h, now.Sub(at.(time.Time)))
-			}
+			s.observer.persisted.LoadOrStore(h, elapsed)
 		}
 	}
 	return nil
@@ -98,6 +103,7 @@ func (o *txLatencyObserver) finish(vers []*common.VersionedTransaction) {
 		hash := ver.PayloadHash()
 		o.tracked.Delete(hash)
 		o.sendTimes.Delete(hash)
+		o.firstPersisted.Delete(hash)
 		o.persisted.Delete(hash)
 		o.latencies.Delete(hash)
 		o.observing.Delete(hash)
@@ -260,8 +266,27 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 
 	txObserver.track(utxos)
 	kernel.ResetTxSnapshotLatency()
-	testSendTransactionsToNodesWithRetry(t, nodes, utxos[:INPUTS/2])
-	testSendTransactionsToNodesWithRetry(t, nodes, utxos[INPUTS/2:])
+	if size := os.Getenv("MIXIN_STEADY_BATCH_SIZE"); size != "" {
+		// All validators have verified the deposits. Keep sending spends
+		// across round boundaries without waiting for each burst to settle.
+		const interval = 500 * time.Millisecond
+		batch, err := strconv.Atoi(size)
+		require.NoError(err)
+		require.Positive(batch)
+		t.Logf("Steady-state spends, external relayers=%t, %d transactions every %s", externalRelayers, batch, interval)
+		next := time.Now()
+		offset := 0
+		for chunk := range slices.Chunk(utxos, batch) {
+			time.Sleep(time.Until(next))
+			testSubmitTransactions(t, nodes, chunk, offset)
+			offset += len(chunk)
+			next = next.Add(interval)
+		}
+		testRetryMissingTransactions(t, nodes, utxos)
+	} else {
+		testSendTransactionsToNodesWithRetry(t, nodes, utxos[:INPUTS/2])
+		testSendTransactionsToNodesWithRetry(t, nodes, utxos[INPUTS/2:])
+	}
 	testLogTxToSnapshotLatency(t, "INPUT", utxos)
 	transactionsCount = transactionsCount + INPUTS
 	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
@@ -982,25 +1007,42 @@ func testBuildPledgeInput(t *testing.T, nodes []*Node, domain common.Address, ut
 }
 
 func testSendTransactionsToNodesWithRetry(t *testing.T, nodes []*Node, vers []*common.VersionedTransaction) {
-	require := require.New(t)
+	testSubmitTransactions(t, nodes, vers, -1)
+	testRetryMissingTransactions(t, nodes, vers)
+}
 
+// A nonnegative offset distributes steady traffic round-robin across nodes.
+// Other submissions keep the original randomized selection.
+func testSubmitTransactions(t *testing.T, nodes []*Node, vers []*common.VersionedTransaction, offset int) {
 	obs := txObserver
 	var wg sync.WaitGroup
-	for _, ver := range vers {
+	for i, ver := range vers {
 		hash := ver.PayloadHash()
 		raw := hex.EncodeToString(ver.Marshal())
 		wg.Go(func() {
-			node := nodes[int(time.Now().UnixNano())%len(nodes)].Host
+			idx := offset + i
+			if offset < 0 {
+				idx = int(time.Now().UnixNano())
+			}
+			node := nodes[idx%len(nodes)].Host
 			obs.markSend(hash, time.Now())
 			id, err := testSendTransaction(node, raw)
-			require.Nil(err)
-			require.True(id.HasValue())
+			if err != nil || !id.HasValue() {
+				t.Errorf("submit %s to %s returned %s, error %v", hash, node, id, err)
+			}
 		})
 	}
 	// Start observing while submissions are still in flight so large batches
 	// do not make early finalizations look as slow as the final RPC request.
 	obs.observe(nodes, vers)
 	wg.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+func testRetryMissingTransactions(t *testing.T, nodes []*Node, vers []*common.VersionedTransaction) {
+	require := require.New(t)
 	time.Sleep(3 * time.Second)
 
 	var missingTxs []*common.VersionedTransaction
@@ -1142,6 +1184,7 @@ func testLogTxToSnapshotLatency(t *testing.T, label string, vers []*common.Versi
 	})
 	hashes = slices.Compact(hashes)
 	observed := obs.waitFor(hashes, testStateSyncTimeout)
+	testLogLatencySamples(t, label, hashes, &obs.firstPersisted, "rpc-send->first-node-persist", "")
 	testLogLatencySamples(t, label, hashes, &obs.persisted, "rpc-send->selected-node-persist", "")
 	if observed != len(hashes) {
 		t.Logf("TX TO SNAPSHOT LATENCY %s incomplete samples=%d/%d; percentiles omitted (poll=%s max-sweep=%s)",

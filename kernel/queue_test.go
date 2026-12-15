@@ -57,7 +57,12 @@ func TestProposalWindowTracksLocalCompletions(t *testing.T) {
 	}
 	require.Equal(t, config.SnapshotRoundGap-uint64(100*time.Millisecond), chain.proposalWindow())
 	chain.recordProposalDuration(uint64(200 * time.Millisecond))
-	require.Equal(t, config.SnapshotRoundGap-uint64(400*time.Millisecond), chain.proposalWindow())
+	require.Equal(t, config.SnapshotRoundGap-uint64(200*time.Millisecond), chain.proposalWindow())
+	// A successful exchange taking most of the initial reserve still lets
+	// this chain propose later in the round. A remote estimate stays put.
+	chain.recordProposalDuration(uint64(450 * time.Millisecond))
+	require.Equal(t, config.SnapshotRoundGap-uint64(450*time.Millisecond), chain.proposalWindow())
+	require.Equal(t, config.SnapshotRoundGap-defaultProposalReserve, (&Chain{}).proposalWindow())
 	chain.recordProposalDuration(uint64(time.Second))
 	require.Equal(t, config.SnapshotRoundGap*4/5, chain.proposalWindow())
 	chain.recordProposalDuration(uint64(time.Millisecond))

@@ -157,29 +157,66 @@ func (c *QuicClient) receiveWithLimit(maxSize uint32) (*TransportMessage, error)
 	return m, err
 }
 
+func transportHeader(size int) [TransportMessageHeaderSize]byte {
+	header := [TransportMessageHeaderSize]byte{TransportMessageVersion}
+	binary.BigEndian.PutUint32(header[2:], uint32(size))
+	return header
+}
+
+// Send a prefix of the queue, packing small frames into one QUIC write.
+// Large messages keep their separate header and payload to avoid copying.
+func sendFrames(client Client, msgs []*ChanMsg) (int, error) {
+	const maxWrite = 64 << 10
+	if len(msgs) == 0 {
+		return 0, nil
+	}
+	c, ok := client.(*QuicClient)
+	if !ok || len(msgs) == 1 {
+		return 1, client.Send(msgs[0].data)
+	}
+	var count, size int
+	for _, msg := range msgs {
+		frame := TransportMessageHeaderSize + len(msg.data)
+		if len(msg.data) == 0 || size+frame > maxWrite {
+			break
+		}
+		count++
+		size += frame
+	}
+	if count < 2 {
+		return 1, c.Send(msgs[0].data)
+	}
+	buf := make([]byte, 0, size)
+	for _, msg := range msgs[:count] {
+		header := transportHeader(len(msg.data))
+		buf = append(buf, header[:]...)
+		buf = append(buf, msg.data...)
+	}
+	return count, c.write(buf)
+}
+
 func (c *QuicClient) Send(data []byte) error {
 	if l := len(data); l < 1 || l > TransportMessageMaxSize {
 		return fmt.Errorf("quic send invalid message size %d", l)
 	}
+	header := transportHeader(len(data))
+	return c.write(header[:], data)
+}
 
-	err := c.stream.SetWriteDeadline(time.Now().Add(WriteDeadline))
-	if err != nil {
+func (c *QuicClient) write(parts ...[]byte) error {
+	if err := c.stream.SetWriteDeadline(time.Now().Add(WriteDeadline)); err != nil {
 		return err
 	}
-	header := []byte{TransportMessageVersion, 0, 0, 0, 0, 0}
-	binary.BigEndian.PutUint32(header[2:], uint32(len(data)))
-	n, err := c.stream.Write(header)
-	if err != nil {
-		return err
+	for _, part := range parts {
+		n, err := c.stream.Write(part)
+		if err != nil {
+			return err
+		}
+		if n != len(part) {
+			return io.ErrShortWrite
+		}
 	}
-	if n != len(header) {
-		return io.ErrShortWrite
-	}
-	n, err = c.stream.Write(data)
-	if err == nil && n != len(data) {
-		return io.ErrShortWrite
-	}
-	return err
+	return nil
 }
 
 func (c *QuicClient) Close(code string) {
