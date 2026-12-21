@@ -24,6 +24,7 @@ type UTXOLocker interface {
 
 type GhostLocker interface {
 	LockGhostKeys(keys []*crypto.Key, tx crypto.Hash, fork bool) error
+	LockGhostKeyHashes(hashes []*crypto.Key, tx crypto.Hash) error
 }
 
 type NodeReader interface {

@@ -219,13 +219,36 @@ func (dec *Decoder) DecodeTransaction() (*SignedTransaction, error) {
 			return nil, fmt.Errorf("invalid prefix %d", prefix)
 		}
 	} else if sl > 0 {
-		tx.SignaturesMap = make([]map[uint16]*crypto.Signature, min(sl, SliceCountLimit))
+		if sl > SliceCountLimit {
+			return nil, fmt.Errorf("too many signature maps %d", sl)
+		}
+		tx.SignaturesMap = make([]map[uint16]*crypto.Signature, sl)
 		for i := range tx.SignaturesMap {
 			sm, err := dec.ReadSignatures()
 			if err != nil {
 				return nil, err
 			}
 			tx.SignaturesMap[i] = sm
+		}
+	}
+	if version == TxVersionHashKey {
+		tx.Reveals = make([][]crypto.Key, il)
+		for i := range tx.Inputs {
+			n, err := dec.ReadInt()
+			if err != nil {
+				return nil, err
+			}
+			if n > SliceCountLimit || n*len(crypto.Key{}) > dec.buf.Len() {
+				return nil, fmt.Errorf("invalid reveal count %d for input %d", n, i)
+			}
+			if n > 0 {
+				tx.Reveals[i] = make([]crypto.Key, n)
+			}
+			for j := range tx.Reveals[i] {
+				if err := dec.Read(tx.Reveals[i][j][:]); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 

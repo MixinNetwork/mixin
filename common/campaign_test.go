@@ -1393,7 +1393,7 @@ func (s *campaignStore) ReadUTXOKeys(hash crypto.Hash, index uint) (*UTXOKeys, e
 	if err != nil || utxo == nil {
 		return nil, err
 	}
-	return &UTXOKeys{Mask: utxo.Mask, Keys: utxo.Keys}, nil
+	return utxo.SigningKeys(), nil
 }
 
 func (s *campaignStore) ReadUTXOLock(hash crypto.Hash, index uint) (*UTXOWithLock, error) {
@@ -1424,6 +1424,10 @@ func (s *campaignStore) LockMintInput(_ *MintData, _ crypto.Hash, _ bool) error 
 }
 
 func (s *campaignStore) LockGhostKeys(_ []*crypto.Key, _ crypto.Hash, _ bool) error {
+	return s.ghostErr
+}
+
+func (s *campaignStore) LockGhostKeyHashes(_ []*crypto.Key, _ crypto.Hash) error {
 	return s.ghostErr
 }
 

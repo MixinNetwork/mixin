@@ -2,6 +2,7 @@ package common
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/MixinNetwork/mixin/config"
 	"github.com/MixinNetwork/mixin/crypto"
@@ -13,6 +14,24 @@ func (ver *VersionedTransaction) Validate(store DataStore, snapTime uint64, fork
 
 	switch ver.Version {
 	case TxVersionHashSignature:
+		if len(tx.Reveals) != 0 {
+			return fmt.Errorf("unexpected V5 reveals")
+		}
+	case TxVersionHashKey:
+		switch txType {
+		case TransactionTypeScript, TransactionTypeDeposit, TransactionTypeWithdrawalSubmit,
+			TransactionTypeWithdrawalClaim, TransactionTypeNodePledge, TransactionTypeCustodianUpdateNodes:
+		default:
+			return fmt.Errorf("invalid V6 transaction type %d", txType)
+		}
+		if len(tx.Reveals) != 0 && len(tx.Reveals) != len(tx.Inputs) {
+			return fmt.Errorf("invalid reveal list count %d", len(tx.Reveals))
+		}
+		for _, keys := range tx.Reveals {
+			if len(keys) > SliceCountLimit || (txType == TransactionTypeDeposit && len(keys) != 0) {
+				return fmt.Errorf("invalid reveal count %d", len(keys))
+			}
+		}
 	default:
 		return fmt.Errorf("invalid tx version %d", ver.Version)
 	}
@@ -101,6 +120,12 @@ func (ver *VersionedTransaction) Validate(store DataStore, snapTime uint64, fork
 		return err
 	}
 	// Persist ghost locks only after all validation checks have passed.
+	if tx.Version == TxVersionHashKey {
+		if ver.validatedSize = len(ver.marshal()); ver.validatedSize > config.TransactionMaximumSize {
+			return fmt.Errorf("invalid signed transaction size %d", ver.validatedSize)
+		}
+		return store.LockGhostKeyHashes(ghostKeys, ver.PayloadHash())
+	}
 	return store.LockGhostKeys(ghostKeys, ver.PayloadHash(), fork)
 }
 
@@ -224,13 +249,21 @@ func (tx *SignedTransaction) validateInputs(store UTXOLockReader, hash crypto.Ha
 			}
 		}
 
-		err = validateUTXO(i, &utxo.UTXO, tx.SignaturesMap, tx.AggregatedSignature, txType, keySigs, len(allKeys))
+		source := utxo.UTXO
+		if err := tx.resolveGhostKeys(&source, i, len(allKeys)); err != nil {
+			return inputsFilter, inputAmount, err
+		}
+		before := len(keySigs)
+		err = validateUTXO(i, &source, tx.SignaturesMap, tx.AggregatedSignature, txType, keySigs, len(allKeys))
 		if err != nil {
 			return inputsFilter, inputAmount, err
 		}
+		if tx.Version == TxVersionHashKey && len(keySigs) == before {
+			return inputsFilter, inputAmount, fmt.Errorf("missing signer for input %d", i)
+		}
 		inputsFilter[fk] = &utxo.UTXO
 		inputAmount = inputAmount.Add(utxo.Amount)
-		allKeys = append(allKeys, utxo.Keys...)
+		allKeys = append(allKeys, source.Keys...)
 	}
 
 	if len(keySigs) == 0 && (txType == TransactionTypeNodeAccept || txType == TransactionTypeNodeRemove) {
@@ -261,6 +294,46 @@ func (tx *SignedTransaction) validateInputs(store UTXOLockReader, hash crypto.Ha
 	return inputsFilter, inputAmount, nil
 }
 
+// Resolve only selected slots on a copy of the UTXO. Aggregate signatures
+// bind the original global indexes, so unselected slots must keep their place.
+func (tx *SignedTransaction) resolveGhostKeys(source *UTXO, index, offset int) error {
+	var reveals []crypto.Key
+	if len(tx.Reveals) > 0 {
+		reveals = tx.Reveals[index]
+	}
+	if !source.HashedKeys || len(source.Keys) == 0 {
+		if len(reveals) != 0 {
+			return fmt.Errorf("unexpected reveals for input %d", index)
+		}
+		return nil
+	}
+	if tx.Version != TxVersionHashKey || len(reveals) == 0 {
+		return fmt.Errorf("missing V6 reveals for input %d", index)
+	}
+	keys := make([]*crypto.Key, len(source.Keys))
+	for slot, commitment := range source.Keys {
+		var selected bool
+		if as := tx.AggregatedSignature; as != nil {
+			_, selected = slices.BinarySearch(as.Signers, offset+slot)
+		} else {
+			_, selected = tx.SignaturesMap[index][uint16(slot)]
+		}
+		if !selected {
+			continue
+		}
+		if len(reveals) == 0 || reveals[0].GhostKeyHash() != *commitment || !reveals[0].CheckPublicKey() {
+			return fmt.Errorf("invalid reveal for input %d slot %d", index, slot)
+		}
+		keys[slot] = &reveals[0]
+		reveals = reveals[1:]
+	}
+	if len(reveals) != 0 {
+		return fmt.Errorf("extra reveals for input %d", index)
+	}
+	source.Keys = keys
+	return nil
+}
+
 func (tx *Transaction) validateOutputs() (Integer, []*crypto.Key, error) {
 	outputAmount := NewInteger(0)
 	ghostKeysFilter := make(map[crypto.Key]bool)
@@ -278,7 +351,7 @@ func (tx *Transaction) validateOutputs() (Integer, []*crypto.Key, error) {
 				return Integer{}, nil, fmt.Errorf("invalid output key %s", k.String())
 			}
 			ghostKeysFilter[*k] = true
-			if !k.CheckPublicKey() {
+			if !k.HasValue() || (tx.Version != TxVersionHashKey && !k.CheckPublicKey()) {
 				return Integer{}, nil, fmt.Errorf("invalid output key format %s", k.String())
 			}
 			ghostKeys = append(ghostKeys, k)
@@ -299,6 +372,9 @@ func (tx *Transaction) validateOutputs() (Integer, []*crypto.Key, error) {
 				return Integer{}, nil, fmt.Errorf("invalid output empty mask %s for kernel multisig transaction", o.Mask)
 			}
 		default:
+			if tx.Version == TxVersionHashKey && len(o.Keys) == 0 {
+				return Integer{}, nil, fmt.Errorf("missing output key hashes")
+			}
 			err := o.Script.VerifyFormat()
 			if err != nil {
 				return Integer{}, nil, err

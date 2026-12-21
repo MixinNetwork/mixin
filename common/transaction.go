@@ -2,12 +2,14 @@ package common
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/MixinNetwork/mixin/crypto"
 )
 
 const (
 	TxVersionHashSignature = 0x05
+	TxVersionHashKey       = 0x06
 
 	ExtraSizeGeneralLimit    = 256
 	InputIndexLimit          = 1024
@@ -55,7 +57,7 @@ type Output struct {
 	Type   uint8
 	Amount Integer
 
-	Keys   []*crypto.Key
+	Keys   []*crypto.Key // Public keys in V5, GhostKeyHash commitments in V6.
 	Mask   crypto.Key
 	Script Script
 
@@ -77,6 +79,7 @@ type SignedTransaction struct {
 	Transaction
 	AggregatedSignature *AggregatedSignature
 	SignaturesMap       []map[uint16]*crypto.Signature
+	Reveals             [][]crypto.Key // V6, ordered by input and then by selected slot.
 }
 
 func (tx *Transaction) ValidatedSize() int {
@@ -87,6 +90,10 @@ func (tx *Transaction) ValidatedSize() int {
 }
 
 func (tx *Transaction) ViewGhostKey(a *crypto.Key) []*Output {
+	if tx.Version == TxVersionHashKey {
+		// A commitment requires a known public spend key. Use MatchGhostKey.
+		return nil
+	}
 	outputs := make([]*Output, 0)
 
 	for i, o := range tx.Outputs {
@@ -108,6 +115,32 @@ func (tx *Transaction) ViewGhostKey(a *crypto.Key) []*Output {
 	}
 
 	return outputs
+}
+
+// MatchGhostKey finds a recipient slot without requiring the private spend key.
+func (tx *Transaction) MatchGhostKey(index int, view, publicSpend *crypto.Key) int {
+	if index < 0 || index >= len(tx.Outputs) || view == nil || publicSpend == nil {
+		return -1
+	}
+	o := tx.Outputs[index]
+	if !o.Mask.CheckPublicKey() || !view.CheckPrivateKey() || !publicSpend.CheckPublicKey() {
+		return -1
+	}
+	// The receiver computes aR where the sender used rA.
+	p := crypto.DeriveGhostPublicKey(view, &o.Mask, publicSpend, uint64(index))
+	return ghostKeyIndex(o.Keys, tx.Version == TxVersionHashKey, *p)
+}
+
+func ghostKeyIndex(keys []*crypto.Key, hashed bool, p crypto.Key) int {
+	if hashed {
+		p = p.GhostKeyHash()
+	}
+	for i, k := range keys {
+		if k != nil && *k == p {
+			return i
+		}
+	}
+	return -1
 }
 
 func (tx *SignedTransaction) IsSnapshotBatchable() bool {
@@ -171,7 +204,7 @@ func (signed *SignedTransaction) SignUTXO(utxo *UTXO, accounts []*Address) error
 	}
 	for index, in := range signed.Inputs {
 		if in.Hash == utxo.Hash && in.Index == utxo.Index {
-			return signed.signUTXO(index, &UTXOKeys{Mask: utxo.Mask, Keys: utxo.Keys}, accounts)
+			return signed.signUTXO(index, utxo.SigningKeys(), accounts)
 		}
 	}
 	return fmt.Errorf("input not found %s:%d", utxo.Hash, utxo.Index)
@@ -199,28 +232,48 @@ func (signed *SignedTransaction) SignInput(reader UTXOKeysReader, index int, acc
 	return signed.signUTXO(index, utxo, accounts)
 }
 
-func (signed *SignedTransaction) signUTXO(index int, utxo *UTXOKeys, accounts []*Address) error {
-	keysFilter := make(map[string]uint16)
-	for i, k := range utxo.Keys {
-		keysFilter[k.String()] = uint16(i)
+func (signed *SignedTransaction) signingKey(index int, utxo *UTXOKeys, acc *Address) (int, *crypto.Key, crypto.Key, error) {
+	if utxo.HashedKeys && signed.Version != TxVersionHashKey {
+		return 0, nil, crypto.Key{}, fmt.Errorf("input %d requires a V6 transaction", index)
 	}
+	priv := crypto.DeriveGhostPrivateKey(&utxo.Mask, &acc.PrivateViewKey, &acc.PrivateSpendKey, uint64(signed.Inputs[index].Index))
+	pub := priv.Public()
+	slot := ghostKeyIndex(utxo.Keys, utxo.HashedKeys, pub)
+	if slot < 0 {
+		return 0, nil, crypto.Key{}, fmt.Errorf("invalid key for the input %s", acc.String())
+	}
+	return slot, priv, pub, nil
+}
 
+func (signed *SignedTransaction) signUTXO(index int, utxo *UTXOKeys, accounts []*Address) error {
 	sigs := make(map[uint16]*crypto.Signature)
 	msg := signed.AsVersioned().PayloadHash()
-	prevIndex := uint64(signed.Inputs[index].Index)
+	var reveals []crypto.Key
+	if utxo.HashedKeys {
+		reveals = make([]crypto.Key, len(utxo.Keys))
+	}
 	for _, acc := range accounts {
-		priv := crypto.DeriveGhostPrivateKey(&utxo.Mask, &acc.PrivateViewKey, &acc.PrivateSpendKey, prevIndex)
-		i, found := keysFilter[priv.Public().String()]
-		if !found {
-			return fmt.Errorf("invalid key for the input %s", acc.String())
+		i, priv, pub, err := signed.signingKey(index, utxo, acc)
+		if err != nil {
+			return err
 		}
 		sig := priv.Sign(msg)
-		sigs[i] = &sig
+		sigs[uint16(i)] = &sig
+		if reveals != nil {
+			reveals[i] = pub
+		}
+	}
+	if signed.Version == TxVersionHashKey {
+		if signed.Reveals == nil {
+			signed.Reveals = make([][]crypto.Key, len(signed.Inputs))
+		}
+		signed.Reveals[index] = slices.DeleteFunc(reveals, func(k crypto.Key) bool { return !k.HasValue() })
 	}
 	for len(signed.SignaturesMap) <= index {
 		signed.SignaturesMap = append(signed.SignaturesMap, nil)
 	}
 	signed.SignaturesMap[index] = sigs
+	signed.AggregatedSignature = nil
 	return nil
 }
 
@@ -237,6 +290,8 @@ func (signed *SignedTransaction) SignRaw(key crypto.Key) error {
 	sig := key.Sign(msg)
 	sigs := map[uint16]*crypto.Signature{0: &sig}
 	signed.SignaturesMap = []map[uint16]*crypto.Signature{sigs}
+	signed.AggregatedSignature = nil
+	signed.Reveals = nil
 	return nil
 }
 
@@ -246,6 +301,10 @@ func (signed *SignedTransaction) AggregateSign(reader UTXOKeysReader, accounts [
 	}
 	var signers []int
 	var pubKeys, privKeys []*crypto.Key
+	var reveals [][]crypto.Key
+	if signed.Version == TxVersionHashKey {
+		reveals = make([][]crypto.Key, len(signed.Inputs))
+	}
 	for index, in := range signed.Inputs {
 		utxo, err := reader.ReadUTXOKeys(in.Hash, in.Index)
 		if err != nil {
@@ -255,25 +314,24 @@ func (signed *SignedTransaction) AggregateSign(reader UTXOKeysReader, accounts [
 			return fmt.Errorf("input not found %s:%d", in.Hash.String(), in.Index)
 		}
 
-		keysFilter := make(map[string]int)
-		for i, k := range utxo.Keys {
-			keysFilter[k.String()] = i
-		}
-
+		offset := len(pubKeys)
+		pubKeys = append(pubKeys, make([]*crypto.Key, len(utxo.Keys))...)
 		for _, acc := range accounts[index] {
-			priv := crypto.DeriveGhostPrivateKey(&utxo.Mask, &acc.PrivateViewKey, &acc.PrivateSpendKey, uint64(in.Index))
-			i, found := keysFilter[priv.Public().String()]
-			if !found {
-				return fmt.Errorf("invalid key for the input %s", acc.String())
+			i, priv, pub, err := signed.signingKey(index, utxo, acc)
+			if err != nil {
+				return err
 			}
-			m := len(pubKeys) + i
+			m := offset + i
 			if sl := len(signers); sl > 0 && m <= signers[sl-1] {
 				return fmt.Errorf("invalid signers order %d %d", signers[sl-1], m)
 			}
 			signers = append(signers, m)
 			privKeys = append(privKeys, priv)
+			pubKeys[m] = &pub
+			if utxo.HashedKeys {
+				reveals[index] = append(reveals[index], pub)
+			}
 		}
-		pubKeys = append(pubKeys, utxo.Keys...)
 	}
 
 	msg := signed.AsVersioned().PayloadHash()
@@ -285,6 +343,8 @@ func (signed *SignedTransaction) AggregateSign(reader UTXOKeysReader, accounts [
 	as := &AggregatedSignature{Signers: signers}
 	copy(as.Signature[:], sig[:])
 	signed.AggregatedSignature = as
+	signed.SignaturesMap = nil
+	signed.Reveals = reveals
 	return nil
 }
 
@@ -293,6 +353,10 @@ func NewTransactionV5(asset crypto.Hash) *Transaction {
 		Version: TxVersionHashSignature,
 		Asset:   asset,
 	}
+}
+
+func NewTransactionV6(asset crypto.Hash) *Transaction {
+	return &Transaction{Version: TxVersionHashKey, Asset: asset}
 }
 
 func (tx *Transaction) AddInput(hash crypto.Hash, index uint) {
@@ -324,6 +388,10 @@ func (tx *Transaction) AddOutputWithType(ot uint8, accounts []*Address, s Script
 				k = crypto.DeriveGhostPublicKeyForInternalVanish(&r, &a.PublicViewKey, &a.PublicSpendKey, uint64(len(tx.Outputs)))
 			} else {
 				k = crypto.DeriveGhostPublicKey(&r, &a.PublicViewKey, &a.PublicSpendKey, uint64(len(tx.Outputs)))
+			}
+			if tx.Version == TxVersionHashKey {
+				commitment := k.GhostKeyHash()
+				k = &commitment
 			}
 			out.Keys = append(out.Keys, k)
 		}

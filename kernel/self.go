@@ -35,26 +35,28 @@ func (node *Node) validateSnapshotTransaction(s *common.Snapshot, finalized bool
 		if !finalized && len(snap) > 0 && snap != s.Hash.String() {
 			return nil, nil, fmt.Errorf("transaction %s finalized in snapshot %s", txh, snap)
 		}
-		if tx != nil {
-			found[txh] = tx
-			continue
+		stored := tx != nil
+		if !stored {
+			tx, err = node.persistStore.CacheGetTransaction(txh)
+			if err != nil {
+				return nil, nil, err
+			}
+			if tx == nil {
+				missing = append(missing, txh)
+				continue
+			}
 		}
-
-		tx, err = node.persistStore.CacheGetTransaction(txh)
-		if err != nil {
+		if err := node.checkTransactionVersion(tx.Version); err != nil {
 			return nil, nil, err
 		}
-		if tx == nil {
-			missing = append(missing, txh)
+		found[txh] = tx
+		if stored {
 			continue
 		}
-
 		err = tx.Validate(&ghostLockCollector{node.persistStore}, s.Timestamp, finalized)
 		if err != nil {
 			return nil, nil, err
 		}
-
-		found[txh] = tx
 		pending = append(pending, tx)
 	}
 	// Validate the available set once, including partial announcements,
@@ -84,6 +86,10 @@ type ghostLockCollector struct {
 }
 
 func (c *ghostLockCollector) LockGhostKeys(keys []*crypto.Key, tx crypto.Hash, fork bool) error {
+	return nil
+}
+
+func (c *ghostLockCollector) LockGhostKeyHashes(_ []*crypto.Key, _ crypto.Hash) error {
 	return nil
 }
 

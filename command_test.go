@@ -129,3 +129,45 @@ func TestSignTransactionRejectsInvalidConstruction(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestSignTransactionV6(t *testing.T) {
+	a := common.NewAddressFromSeed(bytes.Repeat([]byte{40}, 64))
+	source := common.NewTransactionV6(common.XINAssetId)
+	source.AddRandomScriptOutput([]*common.Address{&a}, common.NewThresholdScript(1), common.NewInteger(1))
+	u := source.AsVersioned().UnspentOutputs()[0]
+	input := map[string]any{"hash": u.Hash, "index": 0, "key_hashes": u.Keys, "mask": u.Mask}
+	output := map[string]any{"type": 0, "accounts": []*common.Address{&a}, "script": "fffe01", "amount": "1"}
+	ctx := func() *cli.Context {
+		raw, err := json.Marshal(map[string]any{"version": 6, "asset": source.Asset, "inputs": []any{input}, "outputs": []any{output}})
+		require.NoError(t, err)
+		return commandContext(t, "--raw", string(raw), "--key", a.PrivateViewKey.String()+a.PrivateSpendKey.String())
+	}
+	signed := commandOutput(t, func() error { return signTransactionCmd(ctx()) })
+	encoded, err := hex.DecodeString(strings.TrimSpace(signed))
+	require.NoError(t, err)
+	tx, err := common.UnmarshalVersionedTransaction(encoded)
+	require.NoError(t, err)
+	require.Equal(t, 0, tx.MatchGhostKey(0, &a.PrivateViewKey, &a.PublicSpendKey))
+	require.Equal(t, *u.Keys[0], tx.Reveals[0][0].GhostKeyHash())
+	require.True(t, tx.Reveals[0][0].Verify(tx.PayloadHash(), *tx.SignaturesMap[0][0]))
+	m := transactionToMap(tx)
+	require.Contains(t, m, "reveals")
+	out := m["outputs"].([]map[string]any)[0]
+	require.Contains(t, out, "key_hashes")
+	require.NotContains(t, out, "keys")
+	input["keys"] = u.Keys
+	require.ErrorContains(t, signTransactionCmd(ctx()), "ambiguous")
+	delete(input, "keys")
+	output["keys"] = u.Keys
+	require.ErrorContains(t, signTransactionCmd(ctx()), "V6 output")
+	delete(output, "keys")
+	output["mask"] = out["mask"]
+	require.ErrorContains(t, signTransactionCmd(ctx()), "V6 output")
+	output["key_hashes"] = out["key_hashes"]
+	require.ErrorContains(t, signTransactionCmd(ctx()), "V6 output")
+	delete(output, "accounts")
+	precomputed := commandOutput(t, func() error { return signTransactionCmd(ctx()) })
+	require.Equal(t, signed, precomputed)
+	delete(output, "mask")
+	require.ErrorContains(t, signTransactionCmd(ctx()), "V6 output")
+}

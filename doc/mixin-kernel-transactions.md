@@ -4,9 +4,11 @@ Transactions are the state-transition layer of Mixin Kernel. A transaction consu
 
 For the relationship among transactions, snapshots, rounds, node chains, and consensus, see the [technical paper](./mixin-kernel-technical-paper.md).
 
+Mainnet uses V5, described below. Other networks can also use [V6 transactions with hashed ghost keys](./mixin-kernel-transactions-v6.md).
+
 ## Encoding and identity
 
-Kernel accepts transaction version `5` (`0x05`). Transactions use the repository's deterministic binary encoder, beginning with the format marker `77770005`. Decoding requires the received bytes to match the canonical re-encoding. JSON is an API and tooling representation, not the consensus wire encoding.
+V5 transactions use the repository's deterministic binary encoder, beginning with the format marker `77770005`. Decoding requires the received bytes to match the canonical re-encoding. JSON is an API and tooling representation, not the consensus wire encoding.
 
 The transaction identifier is the BLAKE3 hash of the encoded transaction payload without authorization signatures:
 
@@ -49,7 +51,7 @@ The following schematic object shows the form returned by `gettransaction` and `
 
 | Field | Meaning |
 | --- | --- |
-| `version` | Transaction encoding version, currently `5` |
+| `version` | Transaction encoding version, `5` on mainnet |
 | `asset` | 32-byte identifier of the one asset moved by the transaction |
 | `inputs` | Ordinary UTXO references or a special genesis, deposit, or mint input |
 | `outputs` | New amounts and their spending conditions |
@@ -277,7 +279,7 @@ RAW=$(./mixin --node http://127.0.0.1:6860 buildrawtransaction \
 ./mixin --node http://127.0.0.1:6860 sendrawtransaction --raw "$RAW"
 ```
 
-`signrawtransaction --raw` accepts a version 5 JSON construction object with `asset`, `inputs`, `outputs`, and hexadecimal `extra`. Inputs can provide `keys` and `mask` for local signing or let the tool fetch them from RPC. An output can contain `accounts` so the tool derives `keys` and `mask`, or precomputed `keys` with a nonzero `mask`. Both construction commands generate a random seed by default and accept a 64-byte hexadecimal `--seed` for deterministic derivation.
+`signrawtransaction --raw` accepts a JSON construction object with `version`, `asset`, `inputs`, `outputs`, and hexadecimal `extra`. In V5, inputs can provide `keys` and `mask` for local signing or let the tool fetch them from RPC. An output can contain `accounts` so the tool derives `keys` and `mask`, or precomputed `keys` with a nonzero `mask`. See [Using V6](./mixin-kernel-transactions-v6.md#using-v6) for hashed slots. Both construction commands generate a random seed by default and accept a 64-byte hexadecimal `--seed` for deterministic derivation.
 
 Each `--key` value is the 32-byte private view key concatenated with the 32-byte private spend key, encoded as 128 hexadecimal characters. The signing command rebuilds the transaction and its signatures, preserving supplied transaction `references` and output `withdrawal` metadata. Its construction schema supports ordinary and deposit inputs, but does not copy existing authorization or mint/genesis inputs from arbitrary transaction JSON.
 

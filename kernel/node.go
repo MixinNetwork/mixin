@@ -514,6 +514,9 @@ func (node *Node) SendTransactionsToPeer(peerId crypto.Hash, hashes []crypto.Has
 
 func (node *Node) CacheQueueTransactions(peerId crypto.Hash, txs []*common.VersionedTransaction) error {
 	for _, tx := range txs {
+		if err := node.checkTransactionVersion(tx.Version); err != nil {
+			return err
+		}
 		_, finalized, err := node.persistStore.ReadTransaction(tx.PayloadHash())
 		if err != nil {
 			return err
@@ -537,6 +540,9 @@ func (node *Node) CacheQueueTransactions(peerId crypto.Hash, txs []*common.Versi
 // transaction queue or wake that queue, which avoids redundant proposals.
 func (node *Node) CacheStoreTransactions(peerId crypto.Hash, txs []*common.VersionedTransaction) error {
 	for _, tx := range txs {
+		if err := node.checkTransactionVersion(tx.Version); err != nil {
+			return err
+		}
 		old, _, err := node.persistStore.ReadTransaction(tx.PayloadHash())
 		if err != nil {
 			return err

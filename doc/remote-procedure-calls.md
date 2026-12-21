@@ -112,6 +112,7 @@ Methods require the parameter count shown, except `getinfo`, `listpeers`, `dumpg
 | `getwithdrawalclaim` | `[withdrawal_submit_hash]` | Claim transaction associated with a withdrawal submit transaction |
 | `getutxo` | `[transaction_hash, output_index]` | Stored output and its optional consuming-transaction lock |
 | `getkey` | `[ghost_public_key]` | Transaction hash recorded for the ghost key |
+| `getkeyhash` | `[ghost_key_commitment]` | Transaction hash recorded for a V6 commitment |
 | `getasset` | `[asset_id]` | Asset mapping and ledger-wide balance |
 
 Hash/key parameters have the form described above. `signed_transaction_hex` contains the full binary transaction envelope as hexadecimal without `0x`. The deposit `output_index` is a `uint64`; `getutxo` uses the narrower 16-bit index limit.
@@ -290,7 +291,7 @@ The normalized object omits transaction authorization signatures. Use `hex` for 
 }
 ```
 
-Output `keys`, `script`, and `mask` are present when applicable. Withdrawal outputs additionally contain:
+Outputs and `getutxo` use `keys` for V5 public keys and `key_hashes` for [V6 commitments](./mixin-kernel-transactions-v6.md). The signed `hex` includes V6 key reveals. Use `decoderawtransaction` to inspect them. Outputs include `script` and `mask` when applicable. Withdrawal outputs also include the destination.
 
 ```json
 {
@@ -377,7 +378,7 @@ For a valid key lookup without a storage error, `getkey` returns an object. `tra
 {"transaction":null}
 ```
 
-A ghost-key record is not proof that its transaction finalized or that the corresponding output remains unspent.
+`getkeyhash` takes the 32-byte commitment as hex and returns the same result shape. It reports an error until the first V6 transaction initializes the commitment index. After initialization it also finds V5 reservations by commitment. A reservation alone cannot establish finality or whether an output remains unspent.
 
 `getasset` returns:
 
@@ -456,6 +457,7 @@ The CLI unwraps the server's `data` field and prints its JSON. A `data: null` re
 | `getwithdrawalclaim` | `getwithdrawalclaim --hash SUBMIT_HASH` |
 | `getutxo` | `getutxo --hash HASH --index N` |
 | `getkey` | `getkey --key GHOST_KEY` |
+| `getkeyhash` | `getkey --v6 --key COMMITMENT` |
 | `getasset` | `getasset --id ASSET_ID` |
 | `getsnapshot` | `getsnapshot --hash HASH` |
 | `listsnapshots` | `listsnapshots --since TOPOLOGY --count N [--sig] [--tx]` |

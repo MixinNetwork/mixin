@@ -44,6 +44,13 @@ func readTransactionAndFinalization(txn *badger.Txn, hash crypto.Hash) (*common.
 }
 
 func (s *BadgerStore) WriteTransaction(ver *common.VersionedTransaction) error {
+	if ver.Version == common.TxVersionHashKey {
+		s.mutex.Lock()
+		defer s.mutex.Unlock()
+		if err := s.ensureGhostHashes(); err != nil {
+			return err
+		}
+	}
 	txn := s.snapshotsDB.NewTransaction(true)
 	defer txn.Discard()
 
@@ -70,6 +77,14 @@ func (s *BadgerStore) LockAndPersistTransactions(vers []*common.VersionedTransac
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	for _, ver := range vers {
+		if ver.Version == common.TxVersionHashKey {
+			if err := s.ensureGhostHashes(); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	return s.snapshotsDB.Update(func(txn *badger.Txn) error {
 		claims := newBatchClaims()
 		for _, ver := range vers {
@@ -155,17 +170,22 @@ func lockTransactionInputs(txn *badger.Txn, claims *batchClaims, ver *common.Ver
 
 func lockTransactionGhosts(txn *badger.Txn, claims *batchClaims, ver *common.VersionedTransaction) error {
 	tx := ver.PayloadHash()
+	hashed := ver.Version == common.TxVersionHashKey
 	for _, o := range ver.Outputs {
 		for _, k := range o.Keys {
-			_, ok := claims.ghosts[*k]
+			id := *k
+			if !hashed {
+				id = k.GhostKeyHash()
+			}
+			_, ok := claims.ghosts[id]
 			if ok {
 				return fmt.Errorf("duplicated ghost key %s", k.String())
 			}
-			err := lockGhostKey(txn, k, tx)
+			err := lockGhostSlot(txn, k, tx, hashed)
 			if err != nil {
 				return err
 			}
-			claims.ghosts[*k] = tx
+			claims.ghosts[id] = tx
 		}
 	}
 	return nil
@@ -316,7 +336,7 @@ func finalizeTransaction(txn *badger.Txn, ver *common.VersionedTransaction, snap
 
 func writeUTXO(txn *badger.Txn, utxo *common.UTXOWithLock, ver *common.VersionedTransaction, timestamp uint64, genesis bool) error {
 	for _, k := range utxo.Keys {
-		err := lockGhostKey(txn, k, utxo.Hash)
+		err := lockGhostSlot(txn, k, utxo.Hash, utxo.HashedKeys)
 		if err != nil {
 			return err
 		}

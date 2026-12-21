@@ -148,6 +148,18 @@ func (enc *Encoder) EncodeTransaction(signed *SignedTransaction) []byte {
 			enc.EncodeSignatures(sm)
 		}
 	}
+	if signed.Version == TxVersionHashKey {
+		for i := range signed.Inputs {
+			if i >= len(signed.Reveals) {
+				enc.WriteInt(0)
+				continue
+			}
+			enc.WriteInt(len(signed.Reveals[i]))
+			for _, key := range signed.Reveals[i] {
+				enc.Write(key[:])
+			}
+		}
+	}
 
 	return enc.Bytes()
 }

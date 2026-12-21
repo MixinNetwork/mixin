@@ -108,6 +108,19 @@ func decryptGhostCmd(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	if public := c.String("public-spend"); public != "" {
+		spend, err := crypto.KeyFromString(public)
+		if err != nil || !spend.CheckPublicKey() || !mask.CheckPublicKey() {
+			return errors.New("invalid public spend key or mask")
+		}
+		p := crypto.DeriveGhostPublicKey(&view, &mask, &spend, c.Uint64("index"))
+		if p.GhostKeyHash() != key {
+			return errors.New("ghost commitment does not match")
+		}
+		addr := common.Address{PublicViewKey: view.Public(), PublicSpendKey: spend}
+		fmt.Print(addr.String())
+		return nil
+	}
 	if !key.CheckPublicKey() || !mask.CheckPublicKey() {
 		return errors.New("invalid ghost key or mask")
 	}
@@ -225,6 +238,13 @@ func decodeTransactionCmd(c *cli.Context) error {
 	return nil
 }
 
+func newCLITransaction(c *cli.Context, asset crypto.Hash) *common.Transaction {
+	if c.Bool("v6") {
+		return common.NewTransactionV6(asset)
+	}
+	return common.NewTransactionV5(asset)
+}
+
 func buildRawTransactionCmd(c *cli.Context) error {
 	seed, err := hex.DecodeString(c.String("seed"))
 	if err != nil {
@@ -317,11 +337,15 @@ func buildRawTransactionCmd(c *cli.Context) error {
 	isb, _ := json.Marshal(map[string]any{"inputs": inputs})
 	_ = json.Unmarshal(isb, &raw)
 
-	tx := common.NewTransactionV5(asset)
+	tx := newCLITransaction(c, asset)
 	for _, in := range inputs {
 		tx.AddInput(in["hash"].(crypto.Hash), uint(in["index"].(uint64)))
 	}
 	for _, out := range outputs {
+		if tx.Version == common.TxVersionHashKey {
+			hash := crypto.Blake3Hash(seed)
+			seed = append(hash[:], hash[:]...)
+		}
 		tx.AddScriptOutput(out["accounts"].([]*common.Address), common.NewThresholdScript(1), out["amount"].(common.Integer), seed)
 	}
 	tx.Extra = extra
@@ -343,7 +367,7 @@ func signTransactionCmd(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if raw.Version != common.TxVersionHashSignature {
+	if raw.Version != common.TxVersionHashSignature && raw.Version != common.TxVersionHashKey {
 		return fmt.Errorf("invalid version number %d", raw.Version)
 	}
 	if len(raw.Inputs) > common.SliceCountLimit || len(raw.Outputs) > common.SliceCountLimit || len(raw.References) > common.ReferencesCountLimit {
@@ -360,7 +384,7 @@ func signTransactionCmd(c *cli.Context) error {
 		crypto.ReadRand(seed)
 	}
 
-	tx := common.NewTransactionV5(raw.Asset)
+	tx := &common.Transaction{Version: raw.Version, Asset: raw.Asset}
 	for _, in := range raw.Inputs {
 		if in.Index > common.InputIndexLimit {
 			return fmt.Errorf("invalid input index %d", in.Index)
@@ -382,12 +406,25 @@ func signTransactionCmd(c *cli.Context) error {
 	}
 
 	for _, out := range raw.Outputs {
+		if raw.Version == common.TxVersionHashKey {
+			if out.Keys != nil || out.Mask.HasValue() != (len(out.KeyHashes) > 0) ||
+				(out.Mask.HasValue() && (len(out.Accounts) > 0 || !out.Mask.CheckPublicKey())) ||
+				(out.Type == common.OutputTypeScript && len(out.KeyHashes)+len(out.Accounts) == 0) {
+				return errors.New("V6 output requires accounts or key_hashes with a mask")
+			}
+			out.Keys = out.KeyHashes
+		} else if out.KeyHashes != nil {
+			return errors.New("V5 output cannot use key_hashes")
+		}
 		if len(out.Keys) > common.SliceCountLimit || len(out.Accounts) > common.SliceCountLimit || len(out.Script) > common.MaximumEncodingInt {
 			return errors.New("output data exceeds encoding limit")
 		}
 		for _, key := range out.Keys {
 			if key == nil {
 				return errors.New("null output key")
+			}
+			if raw.Version == common.TxVersionHashKey && !key.HasValue() {
+				return errors.New("empty output key hash")
 			}
 		}
 		for _, account := range out.Accounts {
@@ -513,7 +550,7 @@ func custodianDepositCmd(c *cli.Context) error {
 		Index:       c.Uint64("index"),
 		Amount:      amount,
 	}
-	tx := common.NewTransactionV5(asset)
+	tx := newCLITransaction(c, asset)
 	tx.AddDepositInput(deposit)
 	tx.AddScriptOutput([]*common.Address{&receiver}, script, amount, seed)
 	ver := tx.AsVersioned()
@@ -581,7 +618,7 @@ func pledgeNodeCmd(c *cli.Context) error {
 		return err
 	}
 
-	tx := common.NewTransactionV5(common.XINAssetId)
+	tx := newCLITransaction(c, common.XINAssetId)
 	tx.AddInput(input, 0)
 	tx.AddOutputWithType(common.OutputTypeNodePledge, nil, common.Script{}, amount, seed)
 	tx.Extra = append(signer.PublicSpendKey[:], payee.PublicSpendKey[:]...)
@@ -773,7 +810,11 @@ func getUTXOCmd(c *cli.Context) error {
 }
 
 func getKeyCmd(c *cli.Context) error {
-	data, err := callRPC(c.String("node"), "getkey", []any{
+	method := "getkey"
+	if c.Bool("v6") {
+		method = "getkeyhash"
+	}
+	data, err := callRPC(c.String("node"), method, []any{
 		c.String("key"),
 	}, c.Bool("time"))
 	if err == nil {
@@ -973,13 +1014,15 @@ type signerInput struct {
 			OutputIndex     uint64         `json:"index"`
 			Amount          common.Integer `json:"amount"`
 		} `json:"deposit,omitempty"`
-		Keys []*crypto.Key `json:"keys"`
-		Mask crypto.Key    `json:"mask"`
+		Keys      []*crypto.Key `json:"keys"`
+		KeyHashes []*crypto.Key `json:"key_hashes"`
+		Mask      crypto.Key    `json:"mask"`
 	} `json:"inputs"`
 	Outputs []struct {
 		Type       uint8                  `json:"type"`
 		Mask       crypto.Key             `json:"mask"`
 		Keys       []*crypto.Key          `json:"keys"`
+		KeyHashes  []*crypto.Key          `json:"key_hashes"`
 		Amount     common.Integer         `json:"amount"`
 		Script     common.Script          `json:"script"`
 		Accounts   []*common.Address      `json:"accounts"`
@@ -995,8 +1038,15 @@ func (raw signerInput) ReadUTXOKeys(hash crypto.Hash, index uint) (*common.UTXOK
 	utxo := &common.UTXOKeys{}
 
 	for _, in := range raw.Inputs {
-		if in.Hash == hash && in.Index == index && len(in.Keys) > 0 {
+		if in.Hash == hash && in.Index == index && (len(in.Keys) > 0 || in.KeyHashes != nil) {
+			if in.Keys != nil && in.KeyHashes != nil {
+				return nil, errors.New("ambiguous input key format")
+			}
 			utxo.Keys = in.Keys
+			if in.KeyHashes != nil {
+				utxo.Keys = in.KeyHashes
+				utxo.HashedKeys = true
+			}
 			utxo.Mask = in.Mask
 			return utxo, validateSigningKeys(utxo)
 		}
@@ -1009,17 +1059,19 @@ func (raw signerInput) ReadUTXOKeys(hash crypto.Hash, index uint) (*common.UTXOK
 	if out == nil || out.Amount.Sign() == 0 {
 		return nil, fmt.Errorf("invalid input %s#%d", hash.String(), index)
 	}
-	utxo.Keys = out.Keys
-	utxo.Mask = out.Mask
+	utxo = out.SigningKeys()
 	return utxo, validateSigningKeys(utxo)
 }
 
 func validateSigningKeys(utxo *common.UTXOKeys) error {
+	if len(utxo.Keys) == 0 || len(utxo.Keys) > common.SliceCountLimit {
+		return errors.New("invalid input key count")
+	}
 	if !utxo.Mask.CheckPublicKey() {
 		return errors.New("invalid input mask")
 	}
 	for _, key := range utxo.Keys {
-		if key == nil || !key.CheckPublicKey() {
+		if key == nil || !key.HasValue() || (!utxo.HashedKeys && !key.CheckPublicKey()) {
 			return errors.New("invalid input key")
 		}
 	}
@@ -1065,7 +1117,9 @@ func transactionToMap(tx *common.VersionedTransaction) map[string]any {
 			"type":   out.Type,
 			"amount": out.Amount,
 		}
-		if len(out.Keys) > 0 {
+		if tx.Version == common.TxVersionHashKey && len(out.Keys) > 0 {
+			output["key_hashes"] = out.Keys
+		} else if len(out.Keys) > 0 {
 			output["keys"] = out.Keys
 		}
 		if len(out.Script) > 0 {
@@ -1091,6 +1145,9 @@ func transactionToMap(tx *common.VersionedTransaction) map[string]any {
 		"extra":      hex.EncodeToString(tx.Extra),
 		"hash":       tx.PayloadHash(),
 		"references": tx.References,
+	}
+	if tx.Version == common.TxVersionHashKey {
+		tm["reveals"] = tx.Reveals
 	}
 	if as := tx.AggregatedSignature; as != nil {
 		tm["aggregated"] = map[string]any{

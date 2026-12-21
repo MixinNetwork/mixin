@@ -9,7 +9,8 @@ import (
 type UTXO struct {
 	Input
 	Output
-	Asset crypto.Hash
+	Asset      crypto.Hash
+	HashedKeys bool
 }
 
 type UTXOWithLock struct {
@@ -18,8 +19,13 @@ type UTXOWithLock struct {
 }
 
 type UTXOKeys struct {
-	Mask crypto.Key
-	Keys []*crypto.Key
+	HashedKeys bool
+	Mask       crypto.Key
+	Keys       []*crypto.Key
+}
+
+func (u *UTXO) SigningKeys() *UTXOKeys {
+	return &UTXOKeys{HashedKeys: u.HashedKeys, Mask: u.Mask, Keys: u.Keys}
 }
 
 func (tx *VersionedTransaction) UnspentOutputs() []*UTXOWithLock {
@@ -41,14 +47,15 @@ func (tx *VersionedTransaction) UnspentOutputs() []*UTXOWithLock {
 		}
 
 		utxo := UTXO{
-			Hash:   hash,
-			Index:  uint(i),
-			Type:   out.Type,
-			Amount: out.Amount,
-			Keys:   out.Keys,
-			Script: out.Script,
-			Mask:   out.Mask,
-			Asset:  tx.Asset,
+			HashedKeys: tx.Version == TxVersionHashKey,
+			Hash:       hash,
+			Index:      uint(i),
+			Type:       out.Type,
+			Amount:     out.Amount,
+			Keys:       out.Keys,
+			Script:     out.Script,
+			Mask:       out.Mask,
+			Asset:      tx.Asset,
 		}
 		utxos = append(utxos, &UTXOWithLock{UTXO: utxo})
 	}
@@ -56,7 +63,13 @@ func (tx *VersionedTransaction) UnspentOutputs() []*UTXOWithLock {
 }
 
 func (out *UTXOWithLock) Marshal() []byte {
-	enc := NewMinimumEncoder()
+	enc := NewEncoder()
+	enc.Write(magic)
+	if out.HashedKeys {
+		enc.WriteUint16(TxVersionHashKey)
+	} else {
+		enc.WriteUint16(MinimumEncodingVersion)
+	}
 	enc.Write(out.Asset[:])
 	enc.EncodeInput(&out.Input)
 	enc.EncodeOutput(&out.Output)
@@ -69,13 +82,19 @@ func UnmarshalUTXO(b []byte) (*UTXOWithLock, error) {
 		return nil, fmt.Errorf("invalid UTXO size %d", len(b))
 	}
 
-	dec, err := NewMinimumDecoder(b)
-	if err != nil {
-		return nil, err
-	}
-
 	utxo := &UTXOWithLock{}
-	err = dec.Read(utxo.Asset[:])
+	var dec *Decoder
+	if checkTxVersion(b) == TxVersionHashKey {
+		utxo.HashedKeys = true
+		dec = NewDecoder(b[4:])
+	} else {
+		var err error
+		dec, err = NewMinimumDecoder(b)
+		if err != nil {
+			return nil, err
+		}
+	}
+	err := dec.Read(utxo.Asset[:])
 	if err != nil {
 		return nil, err
 	}

@@ -104,7 +104,9 @@ func getUTXO(store storage.Store, params []any) (map[string]any, error) {
 		"asset":  utxo.Asset,
 		"amount": utxo.Amount,
 	}
-	if len(utxo.Keys) > 0 {
+	if utxo.HashedKeys {
+		output["key_hashes"] = utxo.Keys
+	} else if len(utxo.Keys) > 0 {
 		output["keys"] = utxo.Keys
 	}
 	if len(utxo.Script) > 0 {
@@ -119,7 +121,7 @@ func getUTXO(store storage.Store, params []any) (map[string]any, error) {
 	return output, nil
 }
 
-func getGhostKey(store storage.Store, params []any) (map[string]any, error) {
+func getGhostKey(store storage.Store, params []any, hashed bool) (map[string]any, error) {
 	if len(params) != 1 {
 		return nil, errors.New("invalid params count")
 	}
@@ -127,7 +129,11 @@ func getGhostKey(store storage.Store, params []any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	by, err := store.ReadGhostKeyLock(key)
+	lookup := store.ReadGhostKeyLock
+	if hashed {
+		lookup = store.ReadGhostKeyHashLock
+	}
+	by, err := lookup(key)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +282,9 @@ func transactionToMap(tx *common.VersionedTransaction) map[string]any {
 			"type":   out.Type,
 			"amount": out.Amount,
 		}
-		if len(out.Keys) > 0 {
+		if tx.Version == common.TxVersionHashKey && len(out.Keys) > 0 {
+			output["key_hashes"] = out.Keys
+		} else if len(out.Keys) > 0 {
 			output["keys"] = out.Keys
 		}
 		if len(out.Script) > 0 {

@@ -146,12 +146,14 @@ func TestGetUTXOWithOptionalMask(t *testing.T) {
 	useReaderTestServer(t, store)
 	hash := crypto.Blake3Hash([]byte("UTXO"))
 	mask := crypto.NewKeyFromSeed(bytes.Repeat([]byte{9}, 64)).Public()
+	commitment := mask.GhostKeyHash()
 	for _, test := range []struct {
 		name string
 		utxo *common.UTXOWithLock
 	}{
 		{name: "missing"},
 		{name: "node pledge", utxo: &common.UTXOWithLock{Hash: hash, Asset: common.XINAssetId, Type: common.OutputTypeNodePledge, Amount: common.KernelNodePledgeAmount}},
+		{name: "V6 script", utxo: &common.UTXOWithLock{Hash: hash, Asset: common.BitcoinAssetId, Type: common.OutputTypeScript, Amount: common.NewInteger(1), Mask: mask, HashedKeys: true, Keys: []*crypto.Key{&commitment}, Script: common.NewThresholdScript(1)}},
 		{name: "script", utxo: &common.UTXOWithLock{Hash: hash, Asset: common.BitcoinAssetId, Type: common.OutputTypeScript, Amount: common.NewInteger(1), Mask: mask, Keys: []*crypto.Key{&mask}, Script: common.NewThresholdScript(1)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -161,4 +163,24 @@ func TestGetUTXOWithOptionalMask(t *testing.T) {
 			require.Equal(t, test.utxo, got)
 		})
 	}
+}
+
+func TestV6CommitmentLookup(t *testing.T) {
+	db, err := storage.NewBadgerStore(nil, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	a := common.NewAddressFromSeed(bytes.Repeat([]byte{9}, 64))
+	tx := common.NewTransactionV6(common.XINAssetId)
+	tx.AddRandomScriptOutput([]*common.Address{&a}, common.NewThresholdScript(1), common.NewInteger(1))
+	v := tx.AsVersioned()
+	useReaderTestServer(t, &readerTestStore{Store: db, tx: v})
+	require.NoError(t, db.LockGhostKeyHashes(tx.Outputs[0].Keys, v.PayloadHash()))
+	commitment := tx.Outputs[0].Keys[0].String()
+	raw, err := CallMixinRPC("http://rpc/", "gettransaction", []any{v.PayloadHash().String()})
+	require.NoError(t, err)
+	require.Contains(t, string(raw), fmt.Sprintf(`"key_hashes":["%s"]`, commitment))
+	require.NotContains(t, string(raw), `"keys"`)
+	raw, err = CallMixinRPC("http://rpc/", "getkeyhash", []any{commitment})
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{"transaction":"%s"}`, v.PayloadHash()), string(raw))
 }

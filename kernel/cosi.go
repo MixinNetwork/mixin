@@ -246,6 +246,9 @@ func (chain *Chain) checkActionSanity(m *CosiAction) error {
 	}
 
 	for _, tx := range m.Transactions {
+		if err := chain.node.checkTransactionVersion(tx.Version); err != nil {
+			return err
+		}
 		err := chain.node.persistStore.CacheStoreTransaction(tx)
 		if err != nil {
 			return err

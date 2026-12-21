@@ -129,6 +129,7 @@ func main() {
 			Usage:  "Decrypt a ghost key with the private view key",
 			Action: decryptGhostCmd,
 			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "public-spend", Usage: "public spend key to match a V6 commitment"},
 				&cli.StringFlag{
 					Name:  "view",
 					Usage: "the private view key",
@@ -195,6 +196,7 @@ func main() {
 			Usage:  "Build a script raw transaction",
 			Action: buildRawTransactionCmd,
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "v6", Usage: "use hashed ghost keys on a V6 network"},
 				&cli.StringFlag{
 					Name:  "asset",
 					Usage: "the asset id of the transaction",
@@ -271,6 +273,7 @@ func main() {
 			Usage:  "Sign a deposit transaction with a single custodian key",
 			Action: custodianDepositCmd,
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "v6", Usage: "use hashed ghost keys on a V6 network"},
 				&cli.StringFlag{
 					Name:  "receiver",
 					Usage: "the receiver address of the deposit",
@@ -310,6 +313,7 @@ func main() {
 			Usage:  "Build the transaction to pledge a node",
 			Action: pledgeNodeCmd,
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "v6", Usage: "spend a V6 output on a V6 network"},
 				&cli.StringFlag{
 					Name:  "view",
 					Usage: "the private view key to sign the transaction",
@@ -531,6 +535,7 @@ func main() {
 			Usage:  "Get the ghost key",
 			Action: getKeyCmd,
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "v6", Usage: "look up a commitment instead of a public key"},
 				&cli.StringFlag{
 					Name:    "key",
 					Aliases: []string{"k"},

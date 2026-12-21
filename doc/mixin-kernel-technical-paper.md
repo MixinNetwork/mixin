@@ -78,7 +78,7 @@ Safety requires honest nodes not to sign conflicting valid snapshots under the s
 
 ### 2.3 Cryptographic and encoding foundations
 
-Transactions use encoding version `0x05`; snapshots use version `0x02`. Both use a deterministic binary encoder. BLAKE3 produces transaction, snapshot, round, network, and message identifiers where the corresponding code path calls for it. Signatures and public keys use Edwards25519 group operations. The Schnorr and CoSi Fiat-Shamir challenge scalars are derived with SHA-512, following the Edwards25519 convention; the ghost-key derivation scalar $H_s$ uses BLAKE3. Address hashes and checksums use SHA3-256.
+This paper describes the mainnet formats, transaction version `0x05` and snapshot version `0x02`. Other networks can also use [V6 transactions with hashed ghost keys](./mixin-kernel-transactions-v6.md). Both transactions and snapshots use a deterministic binary encoder. BLAKE3 produces transaction, snapshot, round, network, and message identifiers where the corresponding code path calls for it. Signatures and public keys use Edwards25519 group operations. The Schnorr and CoSi Fiat-Shamir challenge scalars are derived with SHA-512, following the Edwards25519 convention. The ghost-key derivation scalar $H_s$ uses BLAKE3. Address hashes and checksums use SHA3-256.
 
 The distinction between payload and envelope is important:
 

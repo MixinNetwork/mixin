@@ -184,8 +184,8 @@ func (impl *RPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			rdr.RenderData(utxo)
 		}
-	case "getkey":
-		utxo, err := getGhostKey(impl.Store, call.Params)
+	case "getkey", "getkeyhash":
+		utxo, err := getGhostKey(impl.Store, call.Params, call.Method == "getkeyhash")
 		if err != nil {
 			rdr.RenderError(err)
 		} else {

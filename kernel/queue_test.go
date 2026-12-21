@@ -132,3 +132,34 @@ func TestQueueTransactionRejectedDepositDoesNotLockGhostKeys(t *testing.T) {
 	require.NotNil(lock)
 	require.Equal(owner, *lock)
 }
+
+func TestV6NetworkGate(t *testing.T) {
+	store, err := storage.NewBadgerStore(&config.Custom{}, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	mainnet, err := crypto.HashFromString(config.KernelNetworkId)
+	require.NoError(t, err)
+	n := &Node{networkId: mainnet, persistStore: store}
+	tx := common.NewTransactionV6(common.XINAssetId)
+	tx.AddInput(crypto.Hash{1}, 0)
+	a := common.NewAddressFromSeed(bytes.Repeat([]byte{30}, 64))
+	tx.AddRandomScriptOutput([]*common.Address{&a}, common.NewThresholdScript(1), common.NewInteger(1))
+	ver := tx.AsVersioned()
+	_, err = n.QueueTransaction(ver)
+	require.ErrorContains(t, err, "not active")
+	require.ErrorContains(t, n.CacheQueueTransactions(crypto.Hash{}, []*common.VersionedTransaction{ver}), "not active")
+	require.ErrorContains(t, n.CacheStoreTransactions(crypto.Hash{}, []*common.VersionedTransaction{ver}), "not active")
+	require.NoError(t, store.CacheStoreTransaction(ver))
+	s := &common.Snapshot{Transactions: []crypto.Hash{ver.PayloadHash()}}
+	for _, finalized := range []bool{true, false} {
+		_, _, err = n.validateSnapshotTransaction(s, finalized)
+		require.ErrorContains(t, err, "not active")
+	}
+	n.networkId = crypto.Hash{1}
+	_, _, err = n.validateSnapshotTransaction(s, false)
+	require.ErrorContains(t, err, "signature number")
+	n.networkId = mainnet
+	n.persistStore = &cosiVoteStore{tx: ver}
+	_, _, err = n.validateSnapshotTransaction(s, true)
+	require.ErrorContains(t, err, "not active")
+}

@@ -15,7 +15,19 @@ import (
 	"github.com/MixinNetwork/mixin/p2p"
 )
 
+// V6 has no mainnet activation yet. Apply the same gate to queued and
+// persisted envelopes, including finalized snapshot replay.
+func (node *Node) checkTransactionVersion(version uint8) error {
+	if version == common.TxVersionHashSignature || (version == common.TxVersionHashKey && node.networkId.String() != config.KernelNetworkId) {
+		return nil
+	}
+	return fmt.Errorf("transaction version %d not active", version)
+}
+
 func (node *Node) QueueTransaction(tx *common.VersionedTransaction) (string, error) {
+	if err := node.checkTransactionVersion(tx.Version); err != nil {
+		return "", err
+	}
 	hash := tx.PayloadHash()
 	_, finalized, err := node.persistStore.ReadTransaction(hash)
 	if err != nil {
@@ -161,6 +173,10 @@ func (node *Node) popAndProcessCacheQueue() int {
 	var stale, batch []crypto.Hash
 	for _, tx := range txs {
 		hash := tx.PayloadHash()
+		if node.checkTransactionVersion(tx.Version) != nil {
+			stale = append(stale, hash)
+			continue
+		}
 		if filter[hash] {
 			continue
 		}

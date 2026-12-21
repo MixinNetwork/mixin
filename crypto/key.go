@@ -12,6 +12,11 @@ import (
 
 type Key [32]byte
 
+// GhostKeyHash commits to the canonical bytes of a one-time public key.
+func (k Key) GhostKeyHash() Key {
+	return Key(Blake3Hash(append([]byte("mixin-ghost-key-v6"), k[:]...)))
+}
+
 func NewKeyFromSeed(seed []byte) Key {
 	var key [32]byte
 	s, err := edwards25519.NewScalar().SetUniformBytes(seed)

@@ -29,7 +29,8 @@ type Store interface {
 	LockDepositInput(deposit *common.DepositData, tx crypto.Hash, fork bool) error
 	ReadWithdrawalClaim(hash crypto.Hash) (*common.VersionedTransaction, string, error)
 	ReadGhostKeyLock(key crypto.Key) (*crypto.Hash, error)
-	LockGhostKeys(keys []*crypto.Key, tx crypto.Hash, fork bool) error
+	ReadGhostKeyHashLock(hash crypto.Key) (*crypto.Hash, error)
+	common.GhostLocker
 	ReadSnapshot(hash crypto.Hash) (*common.SnapshotWithTopologicalOrder, error)
 	ReadSnapshotsSinceTopology(offset, count uint64) ([]*common.SnapshotWithTopologicalOrder, error)
 	ReadSnapshotWithTransactionsSinceTopology(topologyOffset, count uint64) ([]*common.SnapshotWithTopologicalOrder, [][]*common.VersionedTransaction, error)

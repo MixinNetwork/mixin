@@ -76,6 +76,7 @@ func checkTxVersion(val []byte) uint8 {
 	}
 	for _, i := range []byte{
 		TxVersionHashSignature,
+		TxVersionHashKey,
 	} {
 		v := append(magic, 0, i)
 		if bytes.Equal(v, val[:4]) {
@@ -122,7 +123,7 @@ func (ver *VersionedTransaction) marshal() []byte {
 
 func (ver *VersionedTransaction) marshalWithCapacity(capacity int) []byte {
 	switch ver.Version {
-	case TxVersionHashSignature:
+	case TxVersionHashSignature, TxVersionHashKey:
 		return newEncoder(capacity).EncodeTransaction(&ver.SignedTransaction)
 	default:
 		panic(ver.Version)
@@ -131,7 +132,7 @@ func (ver *VersionedTransaction) marshalWithCapacity(capacity int) []byte {
 
 func (ver *VersionedTransaction) payloadMarshal() []byte {
 	switch ver.Version {
-	case TxVersionHashSignature:
+	case TxVersionHashSignature, TxVersionHashKey:
 		signed := &SignedTransaction{Transaction: ver.Transaction}
 		return NewEncoder().EncodeTransaction(signed)
 	default:

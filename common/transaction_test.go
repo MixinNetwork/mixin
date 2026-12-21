@@ -343,6 +343,10 @@ func (store storeImpl) LockGhostKeys(_ []*crypto.Key, _ crypto.Hash, _ bool) err
 	return nil
 }
 
+func (store storeImpl) LockGhostKeyHashes(_ []*crypto.Key, _ crypto.Hash) error {
+	return nil
+}
+
 func (store storeImpl) LockUTXOs(_ []*Input, _ crypto.Hash, _ bool) error {
 	return nil
 }
