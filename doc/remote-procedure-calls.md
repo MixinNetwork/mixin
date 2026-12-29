@@ -438,9 +438,17 @@ A custodian history item is:
 }
 ```
 
+## Go client
+
+Pass a `context.Context` as the first argument to `rpc.CallMixinRPC` and the typed helpers, as in `rpc.GetInfo(ctx, node)`. Each HTTP request has a 20-second timeout. Canceling the context or reaching its deadline can end a request sooner. `rpc.ListMintDistributions` uses the same context for the initial request and each transaction lookup.
+
+The client treats a non-200 response or a non-null `error` field as an error. It omits `id` from requests and discards the response `runtime`.
+
+`rpc.GetSnapshot` and `rpc.GetTransaction` decode the returned `hex`. They do not establish the serving node's signer identity, validate a witness, or verify a quorum certificate.
+
 ## CLI mappings
 
-The CLI unwraps the server's `data` field and prints its JSON. A `data: null` result becomes an empty output line; errors are returned to the command and printed by the CLI. The shared Go client uses a 20-second HTTP timeout and treats a non-200 response or a non-null `error` field as an error. It does not submit an `id` or expose the response `runtime`. Global options precede the command:
+The CLI prints the JSON from the server's `data` field. A `data: null` result produces an empty line. The CLI prints errors to standard error. The following command uses the global `--node` option to select the RPC endpoint.
 
 ```bash
 ./mixin --node http://127.0.0.1:6860 getinfo
@@ -470,7 +478,7 @@ The CLI unwraps the server's `data` field and prints its JSON. A `data: null` re
 | `listrelayers` | `listrelayers --id NODE_ID` |
 | `dumpgraphhead` | `dumpgraphhead` |
 
-For list commands, `--since` defaults to 0, `--count` to 10, and boolean flags to false. `listallnodes --threshold` and numeric lookup indexes/round numbers default to 0. The Go `rpc.GetSnapshot` and `rpc.GetTransaction` helpers decode the returned `hex`; they do not establish the serving node's signer identity, validate a witness, or verify a quorum certificate.
+For list commands, `--since` defaults to 0, `--count` to 10, and boolean flags to false. `listallnodes --threshold` and numeric lookup indexes/round numbers default to 0.
 
 `createaddress`, `decodeaddress`, `decoderawtransaction`, and `decodesignature` are local utilities, not RPC methods. Transaction builders and signers also run locally, although they may query RPC for source UTXO data. See the [README](../README.md) and [transaction guide](./mixin-kernel-transactions.md) for those workflows.
 

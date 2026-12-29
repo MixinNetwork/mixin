@@ -1,14 +1,15 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
 	"github.com/MixinNetwork/mixin/common"
 )
 
-func ListMintDistributions(rpc string, offset, count uint64) ([]*common.VersionedTransaction, error) {
-	raw, err := CallMixinRPC(rpc, "listmintdistributions", []any{offset, count, false})
+func ListMintDistributions(ctx context.Context, rpc string, offset, count uint64) ([]*common.VersionedTransaction, error) {
+	raw, err := CallMixinRPC(ctx, rpc, "listmintdistributions", []any{offset, count, false})
 	if err != nil || raw == nil {
 		return nil, err
 	}
@@ -25,7 +26,7 @@ func ListMintDistributions(rpc string, offset, count uint64) ([]*common.Versione
 
 	txs := make([]*common.VersionedTransaction, len(mds))
 	for i, md := range mds {
-		tx, _, err := GetTransaction(rpc, md.Transaction)
+		tx, _, err := GetTransaction(ctx, rpc, md.Transaction)
 		if err != nil {
 			return nil, err
 		}

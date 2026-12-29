@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -8,8 +9,8 @@ import (
 	"github.com/MixinNetwork/mixin/crypto"
 )
 
-func GetUTXO(rpc, hash string, index uint64) (*common.UTXOWithLock, error) {
-	data, err := CallMixinRPC(rpc, "getutxo", []any{hash, index})
+func GetUTXO(ctx context.Context, rpc, hash string, index uint64) (*common.UTXOWithLock, error) {
+	data, err := CallMixinRPC(ctx, rpc, "getutxo", []any{hash, index})
 	if err != nil || data == nil {
 		return nil, err
 	}

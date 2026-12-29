@@ -2,52 +2,98 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
-	"flag"
-	"os"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 )
 
-func commandContext(t *testing.T, args ...string) *cli.Context {
+func runCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
-	for _, name := range []string{"view", "spend", "prefix", "suffix", "seed", "asset", "extra", "inputs", "outputs", "raw", "node"} {
-		set.String(name, "", "")
-	}
-	set.Bool("public", false, "")
-	set.Var(cli.NewStringSlice(), "key", "")
-	require.NoError(t, set.Parse(args))
-	return cli.NewContext(cli.NewApp(), set, nil)
+	var output bytes.Buffer
+	cmd := newCommand()
+	cmd.Writer = &output
+	err := cmd.Run(t.Context(), append([]string{cmd.Name}, args...))
+	return output.String(), err
 }
 
-func commandOutput(t *testing.T, call func() error) string {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "output")
-	require.NoError(t, err)
-	previous := os.Stdout
-	os.Stdout = f
-	defer func() {
-		os.Stdout = previous
-		f.Close()
-	}()
-	require.NoError(t, call())
-	data, err := os.ReadFile(f.Name())
-	require.NoError(t, err)
-	return string(data)
+func TestCommandReturnsWriteError(t *testing.T) {
+	reader, writer := io.Pipe()
+	require.NoError(t, reader.Close())
+	cmd := newCommand()
+	cmd.Writer = writer
+	err := cmd.Run(t.Context(), []string{"mixin", "createaddress"})
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestGlobalFlags(t *testing.T) {
+	for _, test := range []struct {
+		env  string
+		args []string
+		node string
+	}{
+		{"", []string{"mixin", "kernel", "--dir", "data"}, "http://127.0.0.1:6860"},
+		{"http://env", []string{"mixin", "-d", "data", "k"}, "http://env"},
+		{"http://env", []string{"mixin", "-n", "http://node", "k", "-d", "data"}, "http://node"},
+	} {
+		t.Setenv("MIXIN_KERNEL_RPC", test.env)
+		cmd := newCommand()
+		var dir, node string
+		cmd.Command("kernel").Action = func(_ context.Context, c *cli.Command) error {
+			dir, node = c.String("dir"), c.String("node")
+			return nil
+		}
+		require.NoError(t, cmd.Run(t.Context(), test.args))
+		require.Equal(t, "data", dir)
+		require.Equal(t, test.node, node)
+	}
+}
+
+func TestRPCCommandCancellation(t *testing.T) {
+	account := common.NewAddressFromSeed(bytes.Repeat([]byte{36}, 64))
+	view, spend := account.PrivateViewKey.String(), account.PrivateSpendKey.String()
+	hash := crypto.Blake3Hash([]byte("input")).String()
+	for _, args := range [][]string{
+		{"getinfo"},
+		{"buildrawtransaction", "--view", view, "--spend", spend, "--asset", common.XINAssetId.String(),
+			"--inputs", hash + ":0", "--outputs", account.String() + ":1"},
+		{"signrawtransaction", "--raw", `{"version":5,"inputs":[{"hash":"` + hash + `"}]}`, "--key", view + spend},
+		{"buildnodepledgetransaction", "--view", view, "--spend", spend,
+			"--signer", account.String(), "--payee", account.String(), "--input", hash},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := newCommand().Run(ctx, append([]string{"mixin", "--node", "http://127.0.0.1:0"}, args...))
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+func TestSignTransactionKeyFlags(t *testing.T) {
+	cmd := newCommand()
+	var keys []string
+	cmd.Command("signrawtransaction").Action = func(_ context.Context, c *cli.Command) error {
+		keys = c.StringSlice("key")
+		return nil
+	}
+	require.NoError(t, cmd.Run(t.Context(), []string{"mixin", "signrawtransaction", "--key", "one, two", "--key", "three"}))
+	require.Equal(t, []string{"one", "two", "three"}, keys)
 }
 
 func TestCreateAddressRejectsMalformedPrivateKeys(t *testing.T) {
 	for _, name := range []string{"view", "spend"} {
 		for _, key := range []string{"01", strings.Repeat("01", 33), strings.Repeat("ff", 32)} {
 			t.Run(name+"/"+key, func(t *testing.T) {
-				require.Error(t, createAddressCmd(commandContext(t, "--"+name, key)))
+				_, err := runCommand(t, "createaddress", "--"+name, key)
+				require.Error(t, err)
 			})
 		}
 	}
@@ -55,13 +101,16 @@ func TestCreateAddressRejectsMalformedPrivateKeys(t *testing.T) {
 
 func TestCreateAddressUsesExactPrivateKeys(t *testing.T) {
 	account := common.NewAddressFromSeed(bytes.Repeat([]byte{31}, 64))
-	args := []string{"--view", account.PrivateViewKey.String(), "--spend", account.PrivateSpendKey.String()}
-	output := commandOutput(t, func() error { return createAddressCmd(commandContext(t, args...)) })
-	require.Contains(t, output, account.String())
-	require.Contains(t, output, account.PrivateViewKey.String())
-	require.Contains(t, output, account.PrivateSpendKey.String())
+	args := []string{"createaddress", "--view", account.PrivateViewKey.String(), "--spend", account.PrivateSpendKey.String()}
+	output, err := runCommand(t, args...)
+	require.NoError(t, err)
+	expected := "address:\t" + account.String() + "\n" +
+		"view key:\t" + account.PrivateViewKey.String() + "\n" +
+		"spend key:\t" + account.PrivateSpendKey.String() + "\n"
+	require.Equal(t, expected, output)
 	args = append(args, "--prefix", "impossible")
-	require.ErrorContains(t, createAddressCmd(commandContext(t, args...)), "does not match")
+	_, err = runCommand(t, args...)
+	require.ErrorContains(t, err, "does not match")
 }
 
 func TestSignTransactionPreservesReferencesAndWithdrawal(t *testing.T) {
@@ -80,9 +129,8 @@ func TestSignTransactionPreservesReferencesAndWithdrawal(t *testing.T) {
 		"references": []crypto.Hash{reference},
 	})
 	require.NoError(t, err)
-	output := commandOutput(t, func() error {
-		return signTransactionCmd(commandContext(t, "--raw", string(raw), "--key", account.PrivateViewKey.String()+account.PrivateSpendKey.String()))
-	})
+	output, err := runCommand(t, "signrawtransaction", "--raw", string(raw), "--key", account.PrivateViewKey.String()+account.PrivateSpendKey.String())
+	require.NoError(t, err)
 	payload, err := hex.DecodeString(strings.TrimSpace(output))
 	require.NoError(t, err)
 	ver, err := common.UnmarshalVersionedTransaction(payload)
@@ -97,9 +145,9 @@ func TestBuildRawTransactionRejectsInvalidIndexAndAmount(t *testing.T) {
 	hash := crypto.Blake3Hash([]byte("input"))
 	for _, test := range []struct{ index, amount string }{{"-1", "1"}, {"1025", "1"}, {"65535", "1"}, {"65536", "1"}, {"0", "invalid"}, {"0", "-1"}} {
 		t.Run(test.index+"/"+test.amount, func(t *testing.T) {
-			ctx := commandContext(t, "--view", account.PrivateViewKey.String(), "--spend", account.PrivateSpendKey.String(),
+			_, err := runCommand(t, "buildrawtransaction", "--view", account.PrivateViewKey.String(), "--spend", account.PrivateSpendKey.String(),
 				"--asset", common.XINAssetId.String(), "--inputs", hash.String()+":"+test.index, "--outputs", account.String()+":"+test.amount)
-			require.Error(t, buildRawTransactionCmd(ctx))
+			require.Error(t, err)
 		})
 	}
 }
@@ -116,7 +164,8 @@ func TestSignTransactionRejectsInvalidConstruction(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := `{"version":5,` + test.fields + `}`
-			require.Error(t, signTransactionCmd(commandContext(t, "--raw", raw)))
+			_, err := runCommand(t, "signrawtransaction", "--raw", raw)
+			require.Error(t, err)
 		})
 	}
 	for _, data := range []string{

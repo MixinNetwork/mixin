@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -16,8 +17,8 @@ type KernelInfo struct {
 	} `json:"mint"`
 }
 
-func GetInfo(rpc string) (*KernelInfo, error) {
-	raw, err := CallMixinRPC(rpc, "getinfo", []any{})
+func GetInfo(ctx context.Context, rpc string) (*KernelInfo, error) {
+	raw, err := CallMixinRPC(ctx, rpc, "getinfo", []any{})
 	if err != nil || raw == nil {
 		return nil, err
 	}

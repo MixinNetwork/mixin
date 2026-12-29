@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	_ "net/http/pprof"
@@ -15,23 +16,32 @@ import (
 	"github.com/MixinNetwork/mixin/rpc"
 	"github.com/MixinNetwork/mixin/storage"
 	"github.com/MixinNetwork/mixin/util"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 )
 
 func main() {
+	if strings.Contains(config.BuildVersion, "BUILD_VERSION") {
+		panic("please build the application using make command.")
+	}
+	if err := newCommand().Run(context.Background(), os.Args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func newCommand() *cli.Command {
 	defaultRPC := os.Getenv("MIXIN_KERNEL_RPC")
 	if defaultRPC == "" {
 		defaultRPC = "http://127.0.0.1:6860"
 	}
-	if strings.Contains(config.BuildVersion, "BUILD_VERSION") {
-		panic("please build the application using make command.")
-	}
 
-	app := cli.NewApp()
-	app.Name = "mixin"
-	app.Usage = "A privacy enhanced, BFT-DAG distributed ledger for digital assets."
-	app.Version = config.BuildVersion
-	app.Flags = []cli.Flag{
+	cmd := &cli.Command{
+		Name:                  "mixin",
+		Usage:                 "A privacy enhanced, BFT-DAG distributed ledger for digital assets.",
+		Version:               config.BuildVersion,
+		EnableShellCompletion: true,
+	}
+	cmd.Flags = []cli.Flag{
 		&cli.StringFlag{
 			Name:    "node",
 			Aliases: []string{"n"},
@@ -44,19 +54,13 @@ func main() {
 			Usage:   "the data directory",
 		},
 	}
-	app.EnableBashCompletion = true
-	app.Commands = []*cli.Command{
+	cmd.Commands = []*cli.Command{
 		{
 			Name:    "kernel",
 			Aliases: []string{"k"},
 			Usage:   "Start the Mixin Kernel daemon",
 			Action:  kernelCmd,
 			Flags: []cli.Flag{
-				&cli.StringFlag{
-					Name:    "dir",
-					Aliases: []string{"d"},
-					Usage:   "the data directory",
-				},
 				&cli.IntFlag{
 					Name:    "log",
 					Aliases: []string{"l"},
@@ -235,8 +239,9 @@ func main() {
 					Usage: "the JSON-encoded transaction construction object",
 				},
 				&cli.StringSliceFlag{
-					Name:  "key",
-					Usage: "a private view key followed by a private spend key, encoded as hex",
+					Name:   "key",
+					Usage:  "a private view key followed by a private spend key, encoded as hex",
+					Config: cli.StringConfig{TrimSpace: true},
 				},
 				&cli.StringFlag{
 					Name:  "seed",
@@ -635,14 +640,10 @@ func main() {
 			Action: dumpGraphHeadCmd,
 		},
 	}
-	err := app.Run(os.Args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	return cmd
 }
 
-func kernelCmd(c *cli.Context) error {
+func kernelCmd(_ context.Context, c *cli.Command) error {
 	runtime.GOMAXPROCS(runtime.NumCPU())
 	err := os.Setenv("QUIC_GO_DISABLE_GSO", "true")
 	if err != nil {

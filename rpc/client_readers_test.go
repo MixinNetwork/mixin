@@ -40,6 +40,9 @@ func (s *readerTestStore) ReadUTXOLock(_ crypto.Hash, _ uint) (*common.UTXOWithL
 type handlerTransport struct{ http.Handler }
 
 func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w.Result(), nil
@@ -83,7 +86,7 @@ func TestGetSnapshotHash(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useRPCResponse(t, func(string) string { return `{"data":` + tc.response + `}` })
-			got, err := GetSnapshot("http://rpc/", tc.request)
+			got, err := GetSnapshot(t.Context(), "http://rpc/", tc.request)
 			if tc.wantErr {
 				require.Error(t, err)
 				require.Nil(t, got)
@@ -99,18 +102,18 @@ func TestGetSnapshotHash(t *testing.T) {
 		useRPCResponse(t, func(string) string {
 			return fmt.Sprintf(`{"data":{"hex":"%x","topology":0}}`, genesis.VersionedMarshal())
 		})
-		got, err := GetSnapshot("http://rpc/", genesis.Hash.String())
+		got, err := GetSnapshot(t.Context(), "http://rpc/", genesis.Hash.String())
 		require.NoError(t, err)
 		require.Equal(t, &genesis, got)
 	})
 	t.Run("missing", func(t *testing.T) {
 		useRPCResponse(t, func(string) string { return `{"data":null}` })
-		got, err := GetSnapshot("http://rpc/", snap.Hash.String())
+		got, err := GetSnapshot(t.Context(), "http://rpc/", snap.Hash.String())
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
 	t.Run("invalid request hash", func(t *testing.T) {
-		got, err := GetSnapshot("", "invalid")
+		got, err := GetSnapshot(t.Context(), "", "invalid")
 		require.ErrorContains(t, err, "invalid snapshot hash")
 		require.Nil(t, got)
 	})
@@ -128,14 +131,14 @@ func TestGetDepositTransactionBeforeAndAfterFinalization(t *testing.T) {
 
 	for _, snapshot := range []string{"", crypto.Blake3Hash([]byte("snapshot")).String()} {
 		store.snapshot = snapshot
-		got, finalized, err := GetDepositTransaction("http://rpc/", common.BitcoinAssetId.String(), "deposit", 0)
+		got, finalized, err := GetDepositTransaction(t.Context(), "http://rpc/", common.BitcoinAssetId.String(), "deposit", 0)
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		require.Equal(t, ver.Marshal(), got.Marshal())
 		require.Equal(t, snapshot, finalized)
 	}
 	store.tx = nil
-	got, finalized, err := GetDepositTransaction("http://rpc/", common.BitcoinAssetId.String(), "missing", 0)
+	got, finalized, err := GetDepositTransaction(t.Context(), "http://rpc/", common.BitcoinAssetId.String(), "missing", 0)
 	require.NoError(t, err)
 	require.Nil(t, got)
 	require.Empty(t, finalized)
@@ -156,7 +159,7 @@ func TestGetUTXOWithOptionalMask(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store.utxo = test.utxo
-			got, err := GetUTXO("http://rpc/", hash.String(), 0)
+			got, err := GetUTXO(t.Context(), "http://rpc/", hash.String(), 0)
 			require.NoError(t, err)
 			require.Equal(t, test.utxo, got)
 		})

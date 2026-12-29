@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,7 +19,8 @@ func useRPCResponse(t *testing.T, response func(string) string) {
 	rpcHTTPClient = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var call struct{ Method string }
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&call))
-		fmt.Fprint(w, response(call.Method))
+		_, err := fmt.Fprint(w, response(call.Method))
+		require.NoError(t, err)
 	})}}
 	t.Cleanup(func() { rpcHTTPClient = previous })
 }
@@ -30,31 +32,31 @@ func TestReadersReturnMalformedResponseErrors(t *testing.T) {
 		read func() error
 	}{
 		{"transaction", []string{`[]`, `{}`, `{"hex":1}`, `{"hex":"zz"}`, `{"hex":"00"}`, `{"snapshot":1}`}, func() error {
-			_, _, err := GetTransaction("http://rpc/", "hash")
+			_, _, err := GetTransaction(t.Context(), "http://rpc/", "hash")
 			return err
 		}},
 		{"deposit", []string{`[]`, `{}`, `{"hex":false}`, `{"hex":"zz"}`, `{"hex":"00"}`, `{"snapshot":1}`}, func() error {
-			_, _, err := GetDepositTransaction("http://rpc/", "chain", "hash", 0)
+			_, _, err := GetDepositTransaction(t.Context(), "http://rpc/", "chain", "hash", 0)
 			return err
 		}},
 		{"snapshot", []string{`[]`, `{}`, `{"hex":1}`, `{"hex":"zz"}`, `{"hex":"00"}`, `{"hash":"invalid"}`}, func() error {
-			_, err := GetSnapshot("http://rpc/", crypto.Blake3Hash([]byte("snapshot")).String())
+			_, err := GetSnapshot(t.Context(), "http://rpc/", crypto.Blake3Hash([]byte("snapshot")).String())
 			return err
 		}},
 		{"utxo", []string{`[]`, `{"amount":"invalid"}`, `{"amount":"-1"}`, `{"mask":"invalid"}`}, func() error {
-			_, err := GetUTXO("http://rpc/", "hash", 0)
+			_, err := GetUTXO(t.Context(), "http://rpc/", "hash", 0)
 			return err
 		}},
 		{"info", []string{`[]`, `{"mint":{"pool":"invalid"}}`, `{"consensus":"invalid"}`}, func() error {
-			_, err := GetInfo("http://rpc/")
+			_, err := GetInfo(t.Context(), "http://rpc/")
 			return err
 		}},
 		{"submission", []string{`null`, `[]`, `{}`, `{"hash":1}`, `{"hash":"invalid"}`, `{"hash":"` + (crypto.Hash{}).String() + `"}`}, func() error {
-			_, err := SendRawTransaction("http://rpc/", "raw")
+			_, err := SendRawTransaction(t.Context(), "http://rpc/", "raw")
 			return err
 		}},
 		{"mints", []string{`{}`, `[{"batch":"invalid"}]`}, func() error {
-			_, err := ListMintDistributions("http://rpc/", 0, 1)
+			_, err := ListMintDistributions(t.Context(), "http://rpc/", 0, 1)
 			return err
 		}},
 	} {
@@ -97,7 +99,7 @@ func TestListMintDistributionsChecksReferencedTransaction(t *testing.T) {
 				}
 				return fmt.Sprintf(`{"data":{"hex":%q}}`, hex.EncodeToString(ver.Marshal()))
 			})
-			got, err := ListMintDistributions("http://rpc/", 0, 1)
+			got, err := ListMintDistributions(t.Context(), "http://rpc/", 0, 1)
 			if name == "valid" {
 				require.NoError(t, err)
 				require.Len(t, got, 1)
@@ -111,6 +113,19 @@ func TestListMintDistributionsChecksReferencedTransaction(t *testing.T) {
 }
 
 func TestCallMixinRPCRejectsUnencodableParams(t *testing.T) {
-	_, err := CallMixinRPC("http://rpc/", "method", []any{make(chan int)})
+	_, err := CallMixinRPC(t.Context(), "http://rpc/", "method", []any{make(chan int)})
 	require.Error(t, err)
+}
+
+func TestListMintDistributionsCancelsTransactionLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	useRPCResponse(t, func(method string) string {
+		require.Equal(t, "listmintdistributions", method)
+		cancel()
+		return `{"data":[{"transaction":"hash"}]}`
+	})
+
+	_, err := ListMintDistributions(ctx, "http://rpc/", 0, 1)
+	require.ErrorIs(t, err, context.Canceled)
 }

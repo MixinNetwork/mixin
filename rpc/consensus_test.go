@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -141,6 +142,7 @@ func TestConsensus(t *testing.T) {
 }
 
 func testConsensus(t *testing.T, externalRelayers bool) {
+	ctx := t.Context()
 	require := require.New(t)
 	kernel.TestMockReset()
 	txObserver = newTxLatencyObserver()
@@ -210,10 +212,10 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	testRemovingNodePrediction(t, instances, true)
 
 	transactionsCount := NODES + 1
-	tl, sl := testVerifySnapshots(require, nodes, transactionsCount)
+	tl, sl := testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	require.Equal(transactionsCount, len(sl))
-	gt1 := testVerifyInfoAfter(require, nodes, epoch)
+	gt1, _ := testVerifyInfoAfterWithTraffic(t, require, nodes, common.Address{}, epoch)
 	gts := epoch.Add(time.Duration(config.SnapshotRoundGap))
 	require.Truef(gt1.Timestamp.Before(gts), "%s should before %s", gt1.Timestamp, gts)
 
@@ -223,7 +225,7 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	for i := range INPUTS {
 		raw := fmt.Sprintf(`{"version":5,"asset":"a99c2e0e2b1da4d648755ef19bd95139acbbe6564cfb06dec7cd34931ca72cdc","inputs":[{"deposit":{"chain":"8dd50817c082cdcdd6f167514928767a4b52426997bd6d4930eca101c5ff8a27","asset_key":"0xa974c709cfb4566686553a20790685a47aceaa33","transaction":"0xc7c1132b58e1f64c263957d7857fe5ec5294fce95d30dcd64efef71da1%06d","index":0,"amount":"%f"}}],"outputs":[{"type":0,"amount":"%f","script":"fffe01","accounts":["%s"]}]}`, i, genesisAmount, genesisAmount, domainAddress)
 		randT := int(time.Now().UnixNano()) % len(nodes)
-		tx, err := testSignTransaction(nodes[randT].Host, accounts[0], raw)
+		tx, err := testSignTransaction(ctx, nodes[randT].Host, accounts[0], raw)
 		require.Nil(err)
 		require.NotNil(tx)
 		deposits = append(deposits, &common.VersionedTransaction{SignedTransaction: *tx})
@@ -235,15 +237,15 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	testSendTransactionsToNodesWithRetry(t, nodes, deposits[INPUTS/2:])
 	testLogTxToSnapshotLatency(t, "DEPOSIT", deposits)
 	transactionsCount = transactionsCount + INPUTS
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
-	testVerifyDeposits(require, nodes, deposits)
+	testVerifyDeposits(t, nodes, deposits)
 
 	gt2, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, accounts[0], gt1.Timestamp.Add(time.Duration(config.SnapshotRoundGap)))
 	transactionsCount = transactionsCount + drivers
 	gts = gt1.Timestamp.Add(time.Duration(config.SnapshotRoundGap))
 	require.Truef(gt2.Timestamp.After(gts), "%s should after %s", gt2.Timestamp, gts)
-	hr := testDumpGraphHead(nodes[0].Host, instances[0].IdForNetwork)
+	hr := testDumpGraphHead(ctx, nodes[0].Host, instances[0].IdForNetwork)
 	require.NotNil(hr)
 	require.GreaterOrEqual(hr.Round, uint64(0))
 	t.Logf("DEPOSIT TEST DONE AT %s FOR %s\n", time.Now(), time.Since(startAt))
@@ -255,7 +257,7 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	for _, d := range deposits {
 		raw := fmt.Sprintf(`{"version":5,"asset":"a99c2e0e2b1da4d648755ef19bd95139acbbe6564cfb06dec7cd34931ca72cdc","inputs":[{"hash":"%s","index":0}],"outputs":[{"type":0,"amount":"%f","script":"fffe01","accounts":["%s"]}]}`, d.PayloadHash().String(), genesisAmount, domainAddress)
 		randT := int(time.Now().UnixNano()) % len(nodes)
-		tx, err := testSignTransaction(nodes[randT].Host, accounts[0], raw)
+		tx, err := testSignTransaction(ctx, nodes[randT].Host, accounts[0], raw)
 		require.Nil(err)
 		require.NotNil(tx)
 		if tx != nil {
@@ -289,14 +291,14 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	}
 	testLogTxToSnapshotLatency(t, "INPUT", utxos)
 	transactionsCount = transactionsCount + INPUTS
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 
 	gt3, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, accounts[0], gt2.Timestamp.Add(time.Duration(config.SnapshotRoundGap)))
 	transactionsCount = transactionsCount + drivers
 	gts = gt2.Timestamp.Add(time.Duration(config.SnapshotRoundGap))
 	require.Truef(gt3.Timestamp.After(gts), "%s should after %s", gt3.Timestamp, gts)
-	hr = testDumpGraphHead(nodes[0].Host, instances[0].IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, instances[0].IdForNetwork)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(0))
 	t.Logf("INPUT TEST DONE AT %s FOR %s\n", time.Now(), time.Since(startAt))
@@ -312,14 +314,14 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	}
 
 	testRemovingNodePrediction(t, instances, true)
-	all := testListNodes(nodes[0].Host)
+	all := testListNodes(ctx, nodes[0].Host)
 	require.Len(all, NODES)
 	require.Equal("ACCEPTED", all[NODES-1].State)
 
 	input, pledgeTransactions, _ := testBuildPledgeInput(t, nodes, accounts[0], utxos)
 	time.Sleep(3 * time.Second)
 	transactionsCount = transactionsCount + pledgeTransactions
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	gt4, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, custodian, gt3.Timestamp.Add(time.Second))
 	transactionsCount = transactionsCount + drivers
@@ -341,7 +343,7 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 		transactionsCount = transactionsCount + len(dummyInputs)
 	}
 
-	mints := testListMintDistributions(nodes[0].Host)
+	mints := testListMintDistributions(ctx, nodes[0].Host)
 	require.Len(mints, 0)
 
 	logger.SetLevel(logger.ERROR)
@@ -349,7 +351,7 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	require.Nil(err)
 
 	kernel.TestMockDiff(time.Hour * (24 + config.KernelMintTimeBegin))
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	gt5, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, custodian, gt4.Timestamp.Add(time.Duration(config.SnapshotRoundGap)))
 	transactionsCount = transactionsCount + drivers
@@ -375,25 +377,25 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	}
 
 	transactionsCount = transactionsCount + 1
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	gt6, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, custodian, gt5.Timestamp.Add(time.Duration(config.SnapshotRoundGap)))
 	transactionsCount = transactionsCount + drivers
 	gts = gt5.Timestamp.Add(time.Duration(config.SnapshotRoundGap))
 	require.Truef(gt6.Timestamp.After(gts), "%s should after %s", gt6.Timestamp, gts)
 	require.Equal("305850.45205696", gt6.PoolSize.String())
-	hr = testDumpGraphHead(nodes[0].Host, instances[0].IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, instances[0].IdForNetwork)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(0))
-	hr = testDumpGraphHead(nodes[0].Host, pi.IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, pi.IdForNetwork)
 	require.Nil(hr)
 
 	testRemovingNodePrediction(t, instances, true)
 
-	mints = testListMintDistributions(nodes[0].Host)
+	mints = testListMintDistributions(ctx, nodes[0].Host)
 	require.Len(mints, 1)
 
-	all = testListNodes(nodes[0].Host)
+	all = testListNodes(ctx, nodes[0].Host)
 	require.Len(all, NODES+1)
 	require.Equal(all[NODES].Signer.String(), pn.Signer.String())
 	require.Equal(all[NODES].Payee.String(), pn.Payee.String())
@@ -405,12 +407,12 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	// before the node-accept window opens at hour 13.
 	kernel.TestMockDiff(26 * time.Hour)
 	time.Sleep(3 * time.Second)
-	all = testListNodes(nodes[0].Host)
+	all = testListNodes(ctx, nodes[0].Host)
 	require.Len(all, NODES+1)
 	require.Equal(all[NODES].Signer.String(), pn.Signer.String())
 	require.Equal(all[NODES].Payee.String(), pn.Payee.String())
 	require.Equal("PLEDGING", all[NODES].State)
-	hr = testDumpGraphHead(nodes[0].Host, pi.IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, pi.IdForNetwork)
 	require.Nil(hr)
 
 	kernel.TestMockDiff(1 * time.Hour)
@@ -420,24 +422,24 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	require.Equal(all[NODES].Payee.String(), pn.Payee.String())
 	require.Equal("ACCEPTED", all[NODES].State)
 	acceptNodes := append(slices.Clone(nodes), &pn)
-	testVerifySnapshots(require, acceptNodes, transactionsCount+1)
-	hr = testDumpGraphHead(nodes[0].Host, instances[0].IdForNetwork)
+	testVerifySnapshots(t, acceptNodes, transactionsCount+1)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, instances[0].IdForNetwork)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(0))
-	hr = testDumpGraphHead(nodes[len(nodes)-1].Host, instances[0].IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[len(nodes)-1].Host, instances[0].IdForNetwork)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(0))
-	hr = testDumpGraphHead(nodes[0].Host, pi.IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[0].Host, pi.IdForNetwork)
 	require.NotNil(hr)
 	require.Equal(uint64(0), hr.Round)
-	hr = testDumpGraphHead(nodes[len(nodes)-1].Host, pi.IdForNetwork)
+	hr = testDumpGraphHead(ctx, nodes[len(nodes)-1].Host, pi.IdForNetwork)
 	require.NotNil(hr)
 	require.Equal(uint64(0), hr.Round)
 
 	testRemovingNodePrediction(t, instances, true)
 
 	transactionsCount = transactionsCount + 1
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	gt7, drivers := testVerifyInfoAfterWithTraffic(t, require, nodes, custodian, gt6.Timestamp.Add(time.Duration(config.SnapshotRoundGap)))
 	transactionsCount = transactionsCount + drivers
@@ -449,10 +451,10 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 
 	kernel.TestMockDiff(24 * time.Hour)
 	time.Sleep(3 * time.Second)
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	for i := range nodes {
-		all = testListNodes(nodes[i].Host)
+		all = testListNodes(ctx, nodes[i].Host)
 		require.Len(all, NODES+1)
 		require.Equal(all[NODES].Signer.String(), pn.Signer.String())
 		require.Equal(all[NODES].Payee.String(), pn.Payee.String())
@@ -470,32 +472,32 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	}
 	transactionsCount = transactionsCount + 1
 
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	for i := range nodes {
-		all = testListNodes(nodes[i].Host)
+		all = testListNodes(ctx, nodes[i].Host)
 		require.Len(all, NODES+1)
 		require.Equal(all[NODES].Signer.String(), signer.String())
 		require.Equal(all[NODES].Payee.String(), payee.String())
 		require.Equal("REMOVED", all[NODES].State)
 	}
 
-	hr = testDumpGraphHeadRoundAfter(nodes[0].Host, instances[0].IdForNetwork, 1)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[0].Host, instances[0].IdForNetwork, 1)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(1))
-	hr = testDumpGraphHeadRoundAfter(nodes[len(nodes)-1].Host, instances[0].IdForNetwork, 1)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[len(nodes)-1].Host, instances[0].IdForNetwork, 1)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(1))
-	hr = testDumpGraphHeadRoundAfter(nodes[0].Host, pi.IdForNetwork, 0)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[0].Host, pi.IdForNetwork, 0)
 	require.NotNil(hr)
 	require.GreaterOrEqual(hr.Round, uint64(0))
-	hr = testDumpGraphHeadRoundAfter(nodes[len(nodes)-1].Host, pi.IdForNetwork, 0)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[len(nodes)-1].Host, pi.IdForNetwork, 0)
 	require.NotNil(hr)
 	require.GreaterOrEqual(hr.Round, uint64(0))
-	hr = testDumpGraphHeadRoundAfter(nodes[0].Host, signer.Hash().ForNetwork(instances[0].NetworkId()), 1)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[0].Host, signer.Hash().ForNetwork(instances[0].NetworkId()), 1)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(1))
-	hr = testDumpGraphHeadRoundAfter(nodes[len(nodes)-1].Host, signer.Hash().ForNetwork(instances[0].NetworkId()), 1)
+	hr = testDumpGraphHeadRoundAfter(ctx, nodes[len(nodes)-1].Host, signer.Hash().ForNetwork(instances[0].NetworkId()), 1)
 	require.NotNil(hr)
 	require.Greater(hr.Round, uint64(1))
 
@@ -503,10 +505,10 @@ func testConsensus(t *testing.T, externalRelayers bool) {
 	removalInputs = testSendDummyTransactionsWithRetry(t, nodes[:1], payee, removalInputs, "13439")
 	require.Len(removalInputs, 1)
 	transactionsCount = transactionsCount + 1
-	tl, _ = testVerifySnapshots(require, nodes, transactionsCount)
+	tl, _ = testVerifySnapshots(t, nodes, transactionsCount)
 	require.Equal(transactionsCount, len(tl))
 	for i := range nodes {
-		all = testListNodes(nodes[i].Host)
+		all = testListNodes(ctx, nodes[i].Host)
 		require.Len(all, NODES+1)
 		require.Equal(all[NODES].Signer.String(), signer.String())
 		require.Equal(all[NODES].Payee.String(), payee.String())
@@ -550,16 +552,17 @@ func testRemovingNodePrediction(t *testing.T, instances []*kernel.Node, otherCon
 }
 
 func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.Node, signers, payees []common.Address, networkId crypto.Hash) common.Address {
+	ctx := t.Context()
 	require := require.New(t)
 	tx := common.NewTransactionV5(common.XINAssetId)
 	require.NotNil(tx)
 
-	info := testGetGraphInfo(nodes[0].Host)
+	info := testGetGraphInfo(ctx, nodes[0].Host)
 	require.Equal("732075fd34914b7e14a589fb4109ee91e20de8d4e8863a861e8f64466a58eea2", info.Consensus.String())
-	cst := testGetSnapshotSoleTransaction(nodes[1].Host, info.Consensus.String())
+	cst := testGetSnapshotSoleTransaction(ctx, nodes[1].Host, info.Consensus.String())
 	require.Equal("1bdd5f4129b24279deaaecb18cf19ebf88e9c873a768b822471451dbcc24e1eb", cst.String())
 	domain := signers[0]
-	data, err := CallMixinRPC("http://"+nodes[0].Host, "listcustodianupdates", []any{})
+	data, err := CallMixinRPC(ctx, "http://"+nodes[0].Host, "listcustodianupdates", []any{})
 	require.NoError(err)
 	var previous []struct {
 		Transaction crypto.Hash `json:"transaction"`
@@ -601,7 +604,7 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 	enode := electSnapshotNode(nodes, instances[0], common.TransactionTypeCustodianUpdateNodes, instances[0].GraphTimestamp)
 
 	raw := fmt.Sprintf(`{"version":5,"asset":"a99c2e0e2b1da4d648755ef19bd95139acbbe6564cfb06dec7cd34931ca72cdc","inputs":[{"deposit":{"chain":"8dd50817c082cdcdd6f167514928767a4b52426997bd6d4930eca101c5ff8a27","asset_key":"0xa974c709cfb4566686553a20790685a47aceaa33","transaction":"0xc7c1132b58e1f64c263957d7857fe5ec5294fce95d30dcd64efef71da1%06d","index":0,"amount":"%s"}}],"outputs":[{"type":0,"amount":"%s","script":"fffe01","accounts":["%s"]}]}`, 13439, amount.String(), amount.String(), domain.String())
-	deposit, err := testSignTransaction(enode.Host, domain, raw)
+	deposit, err := testSignTransaction(ctx, enode.Host, domain, raw)
 	require.Nil(err)
 	require.NotNil(deposit)
 	deposits := []*common.VersionedTransaction{{SignedTransaction: *deposit}}
@@ -627,7 +630,7 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 		"extra":      hex.EncodeToString(tx.Extra),
 		"references": tx.References,
 	})
-	signed, err := testSignTransaction(enode.Host, domain, string(rb))
+	signed, err := testSignTransaction(ctx, enode.Host, domain, string(rb))
 	require.Nil(err)
 	require.NotNil(signed)
 
@@ -635,11 +638,11 @@ func testCustodianUpdateNodes(t *testing.T, nodes []*Node, instances []*kernel.N
 	testSendTransactionsToNodesWithRetry(t, nodes, updates)
 
 	raw = hex.EncodeToString(signed.AsVersioned().Marshal())
-	hash, err := testSendTransaction(enode.Host, raw)
+	hash, err := testSendTransaction(ctx, enode.Host, raw)
 	require.Nil(err)
 	require.True(hash.HasValue())
 
-	data, err = CallMixinRPC("http://"+enode.Host, "listcustodianupdates", []any{})
+	data, err = CallMixinRPC(ctx, "http://"+enode.Host, "listcustodianupdates", []any{})
 	require.Nil(err)
 	var curs []*struct {
 		Custodian   string `json:"custodian"`
@@ -694,7 +697,7 @@ func testWaitMintDistributions(t *testing.T, node string, count int) []*common.V
 	require := require.New(t)
 	deadline := time.Now().Add(testStateSyncTimeout)
 	for {
-		mints := testListMintDistributions(node)
+		mints := testListMintDistributions(t.Context(), node)
 		if len(mints) >= count {
 			return mints
 		}
@@ -709,7 +712,7 @@ func testSendDummyTransactionsUntilMint(t *testing.T, nodes []*Node, domain comm
 	require := require.New(t)
 	deadline := time.Now().Add(5 * testStateSyncTimeout)
 	transactions := 0
-	for len(testListMintDistributions(nodes[0].Host)) == 0 {
+	for len(testListMintDistributions(t.Context(), nodes[0].Host)) == 0 {
 		if time.Now().After(deadline) {
 			require.FailNowf("timed out waiting for mint distribution", "sent %d extra dummy transactions", transactions)
 		}
@@ -756,7 +759,7 @@ func testSendDummyTransactionsWithRetry(t *testing.T, nodes []*Node, domain comm
 			retryNodes[i] = nodes[index]
 			retryInputs[i] = inputs[index]
 		}
-		retries := testSendDummyTransactions(retryNodes, domain, retryInputs, amount)
+		retries := testSendDummyTransactions(t.Context(), retryNodes, domain, retryInputs, amount)
 		require.Len(retries, len(pending))
 		for i, index := range pending {
 			outputs[index] = retries[i]
@@ -766,7 +769,7 @@ func testSendDummyTransactionsWithRetry(t *testing.T, nodes []*Node, domain comm
 		missing := make([]int, 0, len(pending))
 		for _, index := range pending {
 			in := outputs[index]
-			ver, snap, _ := GetTransaction("http://"+nodes[index].Host, in.Hash.String())
+			ver, snap, _ := GetTransaction(t.Context(), "http://"+nodes[index].Host, in.Hash.String())
 			hash, _ := crypto.HashFromString(snap)
 			if hash.HasValue() {
 				continue
@@ -784,7 +787,7 @@ func testSendDummyTransactionsWithRetry(t *testing.T, nodes []*Node, domain comm
 	return outputs
 }
 
-func testSendDummyTransactions(nodes []*Node, domain common.Address, inputs []*common.Input, amount string) []*common.Input {
+func testSendDummyTransactions(ctx context.Context, nodes []*Node, domain common.Address, inputs []*common.Input, amount string) []*common.Input {
 	outputs := make([]*common.Input, len(inputs))
 
 	var wg sync.WaitGroup
@@ -804,9 +807,9 @@ func testSendDummyTransactions(nodes []*Node, domain common.Address, inputs []*c
 					"accounts": []string{domain.String()},
 				}},
 			})
-			tx, _ := testSignTransaction(node.Host, domain, string(raw))
+			tx, _ := testSignTransaction(ctx, node.Host, domain, string(raw))
 			ver := common.VersionedTransaction{SignedTransaction: *tx}
-			hash, _ := testSendTransaction(node.Host, hex.EncodeToString(ver.Marshal()))
+			hash, _ := testSendTransaction(ctx, node.Host, hex.EncodeToString(ver.Marshal()))
 			outputs[i] = &common.Input{Index: 0, Hash: hash}
 		})
 	}
@@ -831,6 +834,7 @@ port = %d
 `
 
 func testPledgeNewNode(t *testing.T, nodes []*Node, domain common.Address, genesisData []byte, plist, input, root string) (Node, *kernel.Node, *http.Server) {
+	ctx := t.Context()
 	require := require.New(t)
 	var signer, payee common.Address
 
@@ -854,8 +858,8 @@ func testPledgeNewNode(t *testing.T, nodes []*Node, domain common.Address, genes
 	}
 
 	referenceNode := nodes[1].Host
-	info := testGetGraphInfo(nodes[0].Host)
-	cst := testGetSnapshotSoleTransaction(referenceNode, info.Consensus.String())
+	info := testGetGraphInfo(ctx, nodes[0].Host)
+	cst := testGetSnapshotSoleTransaction(ctx, referenceNode, info.Consensus.String())
 	testWaitTransactionsVisibleOnNodes(t, nodes, []crypto.Hash{cst})
 	raw, _ := json.Marshal(map[string]any{
 		"version": 5,
@@ -872,7 +876,7 @@ func testPledgeNewNode(t *testing.T, nodes []*Node, domain common.Address, genes
 		"references": []crypto.Hash{cst},
 	})
 
-	tx, err := testSignTransaction(referenceNode, domain, string(raw))
+	tx, err := testSignTransaction(ctx, referenceNode, domain, string(raw))
 	require.Nil(err)
 	ver := tx.AsVersioned()
 	testSendTransactionsToNodesWithRetry(t, nodes, []*common.VersionedTransaction{ver})
@@ -946,7 +950,7 @@ func testConsolidateSpendableInputs(t *testing.T, nodes []*Node, domain common.A
 					"accounts": []string{domain.String()},
 				}},
 			})
-			tx, err := testSignTransaction(nodes[0].Host, domain, string(raw))
+			tx, err := testSignTransaction(t.Context(), nodes[0].Host, domain, string(raw))
 			require.Nil(err)
 			ver := common.VersionedTransaction{SignedTransaction: *tx}
 			vers = append(vers, &ver)
@@ -998,7 +1002,7 @@ func testBuildPledgeInput(t *testing.T, nodes []*Node, domain common.Address, ut
 		"inputs":  inputs,
 		"outputs": outputs,
 	})
-	tx, err := testSignTransaction(nodes[0].Host, domain, string(raw))
+	tx, err := testSignTransaction(t.Context(), nodes[0].Host, domain, string(raw))
 	require.Nil(err)
 	ver := common.VersionedTransaction{SignedTransaction: *tx}
 	testSendTransactionsToNodesWithRetry(t, nodes, []*common.VersionedTransaction{&ver})
@@ -1014,6 +1018,7 @@ func testSendTransactionsToNodesWithRetry(t *testing.T, nodes []*Node, vers []*c
 // A nonnegative offset distributes steady traffic round-robin across nodes.
 // Other submissions keep the original randomized selection.
 func testSubmitTransactions(t *testing.T, nodes []*Node, vers []*common.VersionedTransaction, offset int) {
+	ctx := t.Context()
 	obs := txObserver
 	var wg sync.WaitGroup
 	for i, ver := range vers {
@@ -1026,7 +1031,7 @@ func testSubmitTransactions(t *testing.T, nodes []*Node, vers []*common.Versione
 			}
 			node := nodes[idx%len(nodes)].Host
 			obs.markSend(hash, time.Now())
-			id, err := testSendTransaction(node, raw)
+			id, err := testSendTransaction(ctx, node, raw)
 			if err != nil || !id.HasValue() {
 				t.Errorf("submit %s to %s returned %s, error %v", hash, node, id, err)
 			}
@@ -1034,7 +1039,7 @@ func testSubmitTransactions(t *testing.T, nodes []*Node, vers []*common.Versione
 	}
 	// Start observing while submissions are still in flight so large batches
 	// do not make early finalizations look as slow as the final RPC request.
-	obs.observe(nodes, vers)
+	obs.observe(ctx, nodes, vers)
 	wg.Wait()
 	if t.Failed() {
 		t.FailNow()
@@ -1048,7 +1053,7 @@ func testRetryMissingTransactions(t *testing.T, nodes []*Node, vers []*common.Ve
 	var missingTxs []*common.VersionedTransaction
 	for _, ver := range vers {
 		node := nodes[int(time.Now().UnixNano())%len(nodes)].Host
-		_, snap, err := GetTransaction("http://"+node, ver.PayloadHash().String())
+		_, snap, err := GetTransaction(t.Context(), "http://"+node, ver.PayloadHash().String())
 		require.Nil(err)
 		hash, _ := crypto.HashFromString(snap)
 		if hash.HasValue() {
@@ -1066,7 +1071,7 @@ func testRetryMissingTransactions(t *testing.T, nodes []*Node, vers []*common.Ve
 // observe polls each tracked transaction on a deterministic node and records
 // when that node exposes its snapshot. A hash may be passed here repeatedly by
 // the retry helper, but observing ensures that only one poller owns it.
-func (o *txLatencyObserver) observe(nodes []*Node, vers []*common.VersionedTransaction) {
+func (o *txLatencyObserver) observe(ctx context.Context, nodes []*Node, vers []*common.VersionedTransaction) {
 	seen := make(map[crypto.Hash]bool)
 	pending := make([]crypto.Hash, 0, len(vers))
 	for _, ver := range vers {
@@ -1111,7 +1116,7 @@ func (o *txLatencyObserver) observe(nodes []*Node, vers []*common.VersionedTrans
 							continue
 						}
 						node := nodes[int(h[0])%len(nodes)].Host
-						_, snap, err := GetTransaction("http://"+node, h.String())
+						_, snap, err := GetTransaction(ctx, "http://"+node, h.String())
 						if err == nil {
 							if sh, _ := crypto.HashFromString(snap); sh.HasValue() {
 								if at, ok := o.sendTimes.Load(h); ok {
@@ -1239,7 +1244,7 @@ func testWaitTransactionsVisibleOnNodes(t *testing.T, nodes []*Node, hashes []cr
 		missing := make(map[string][]string)
 		for _, hash := range hashes {
 			for _, node := range nodes {
-				ver, _, err := GetTransaction("http://"+node.Host, hash.String())
+				ver, _, err := GetTransaction(t.Context(), "http://"+node.Host, hash.String())
 				require.Nil(err)
 				if ver != nil {
 					continue
@@ -1260,8 +1265,8 @@ func testWaitTransactionsVisibleOnNodes(t *testing.T, nodes []*Node, hashes []cr
 	}
 }
 
-func testSendTransaction(node, raw string) (crypto.Hash, error) {
-	return SendRawTransaction("http://"+node, raw)
+func testSendTransaction(ctx context.Context, node, raw string) (crypto.Hash, error) {
+	return SendRawTransaction(ctx, "http://"+node, raw)
 }
 
 func testGetNodeToRemove(networkId crypto.Hash, signers, payees []common.Address, seq int) (common.Address, common.Address) {
@@ -1403,13 +1408,12 @@ func setupTestNet(root string, externalRelayers bool) ([]common.Address, []commo
 	return signers, payees, genesisData, peersListHead, relayerInstances, relayerServers
 }
 
-func testSignTransaction(node string, account common.Address, rawStr string) (*common.SignedTransaction, error) {
-	var raw signerInput
+func testSignTransaction(ctx context.Context, node string, account common.Address, rawStr string) (*common.SignedTransaction, error) {
+	raw := signerInput{ctx: ctx, Node: node}
 	err := json.Unmarshal([]byte(rawStr), &raw)
 	if err != nil {
 		panic(err)
 	}
-	raw.Node = node
 
 	tx := common.NewTransactionV5(raw.Asset)
 	for _, in := range raw.Inputs {
@@ -1452,11 +1456,6 @@ func testSignTransaction(node string, account common.Address, rawStr string) (*c
 	return signed, nil
 }
 
-func testVerifyInfoAfter(require *require.Assertions, nodes []*Node, after time.Time) Info {
-	info, _ := testVerifyInfoAfterWithTraffic(nil, require, nodes, common.Address{}, after)
-	return info
-}
-
 // testVerifyInfoAfterWithTraffic waits for the graph timestamp to pass after,
 // and returns the number of driver transactions sent while waiting. The graph
 // only advances when there are transactions to snapshot, exactly like a real
@@ -1471,7 +1470,7 @@ func testVerifyInfoAfterWithTraffic(t *testing.T, require *require.Assertions, n
 	var last time.Time
 	stalled := 0
 	for {
-		info, consistent = testCollectConsistentInfo(nodes)
+		info, consistent = testCollectConsistentInfo(t.Context(), nodes)
 		if consistent && info.Timestamp.After(after) {
 			return info, drivers
 		}
@@ -1484,10 +1483,10 @@ func testVerifyInfoAfterWithTraffic(t *testing.T, require *require.Assertions, n
 			stalled = 0
 		}
 		last = info.Timestamp
-		if t != nil && stalled >= 2 && custodian.PrivateSpendKey.HasValue() {
+		if stalled >= 2 && custodian.PrivateSpendKey.HasValue() {
 			raw := fmt.Sprintf(`{"version":5,"asset":"a99c2e0e2b1da4d648755ef19bd95139acbbe6564cfb06dec7cd34931ca72cdc","inputs":[{"deposit":{"chain":"8dd50817c082cdcdd6f167514928767a4b52426997bd6d4930eca101c5ff8a27","asset_key":"0xa974c709cfb4566686553a20790685a47aceaa33","transaction":"0xd7c1132b58e1f64c263957d7857fe5ec5294fce95d30dcd64efef71da1%06d","index":0,"amount":"0.0001"}}],"outputs":[{"type":0,"amount":"0.0001","script":"fffe01","accounts":["%s"]}]}`, testDriverTransactionSeq, custodian.String())
 			testDriverTransactionSeq++
-			tx, err := testSignTransaction(nodes[int(time.Now().UnixNano())%len(nodes)].Host, custodian, raw)
+			tx, err := testSignTransaction(t.Context(), nodes[int(time.Now().UnixNano())%len(nodes)].Host, custodian, raw)
 			require.Nil(err)
 			ver := &common.VersionedTransaction{SignedTransaction: *tx}
 			t.Logf("GRAPH DRIVER SEND %s AT %s AFTER %s\n", ver.PayloadHash(), time.Now(), after)
@@ -1504,11 +1503,11 @@ func testVerifyInfoAfterWithTraffic(t *testing.T, require *require.Assertions, n
 
 var testDriverTransactionSeq = 1000000
 
-func testCollectConsistentInfo(nodes []*Node) (Info, bool) {
-	info := testGetGraphInfo(nodes[0].Host)
+func testCollectConsistentInfo(ctx context.Context, nodes []*Node) (Info, bool) {
+	info := testGetGraphInfo(ctx, nodes[0].Host)
 	consistent := true
 	for _, n := range nodes[1:] {
-		a := testGetGraphInfo(n.Host)
+		a := testGetGraphInfo(ctx, n.Host)
 		if info.PoolSize.Cmp(a.PoolSize) != 0 {
 			consistent = false
 			break
@@ -1517,11 +1516,12 @@ func testCollectConsistentInfo(nodes []*Node) (Info, bool) {
 	return info, consistent
 }
 
-func testVerifyDeposits(require *require.Assertions, nodes []*Node, deposits []*common.VersionedTransaction) {
+func testVerifyDeposits(t *testing.T, nodes []*Node, deposits []*common.VersionedTransaction) {
+	require := require.New(t)
 	for _, dt := range deposits {
 		dd := dt.DepositData()
 		for _, n := range nodes {
-			tx, _, _ := GetDepositTransaction("http://"+n.Host, dd.Chain.String(), dd.Transaction, dd.Index)
+			tx, _, _ := GetDepositTransaction(t.Context(), "http://"+n.Host, dd.Chain.String(), dd.Transaction, dd.Index)
 			id := tx.Inputs[0].Deposit
 			require.Equal(dd.Amount, id.Amount)
 			require.Equal(dd.Chain, id.Chain)
@@ -1533,14 +1533,15 @@ func testVerifyDeposits(require *require.Assertions, nodes []*Node, deposits []*
 	}
 }
 
-func testVerifySnapshots(require *require.Assertions, nodes []*Node, expectedTransactions int) (map[string]bool, map[string]bool) {
+func testVerifySnapshots(t *testing.T, nodes []*Node, expectedTransactions int) (map[string]bool, map[string]bool) {
+	require := require.New(t)
 	var filters []map[string]*common.Snapshot
 	var txs, snapshots map[string]bool
 	deadline := time.Now().Add(testStateSyncTimeout)
 	for {
 		filters = make([]map[string]*common.Snapshot, 0, len(nodes))
 		for _, n := range nodes {
-			filters = append(filters, testListSnapshots(n.Host))
+			filters = append(filters, testListSnapshots(t.Context(), n.Host))
 		}
 		txs, snapshots = collectSnapshotSets(filters)
 		consistent := true
@@ -1615,8 +1616,8 @@ func requireKeyEqual(require *require.Assertions, a, b map[string]*common.Snapsh
 	require.True(strings.Join(as, "") == strings.Join(bs, ""))
 }
 
-func testListSnapshots(node string) map[string]*common.Snapshot {
-	info := testGetGraphInfo(node)
+func testListSnapshots(ctx context.Context, node string) map[string]*common.Snapshot {
+	info := testGetGraphInfo(ctx, node)
 	type rpcSnapshot struct {
 		Version      uint8                 `json:"version"`
 		NodeId       crypto.Hash           `json:"node"`
@@ -1630,7 +1631,7 @@ func testListSnapshots(node string) map[string]*common.Snapshot {
 	}
 	var rss []*rpcSnapshot
 	for offset := uint64(0); ; {
-		data, err := CallMixinRPC("http://"+node, "listsnapshots", []any{
+		data, err := CallMixinRPC(ctx, "http://"+node, "listsnapshots", []any{
 			offset,
 			500,
 			false,
@@ -1695,8 +1696,8 @@ type Node struct {
 	Host        string         `json:"-"`
 }
 
-func testListNodes(node string) []*Node {
-	data, err := CallMixinRPC("http://"+node, "listallnodes", []any{time.Now().UnixNano() * 2, false})
+func testListNodes(ctx context.Context, node string) []*Node {
+	data, err := CallMixinRPC(ctx, "http://"+node, "listallnodes", []any{time.Now().UnixNano() * 2, false})
 	if err != nil {
 		panic(err)
 	}
@@ -1713,7 +1714,7 @@ func testListNodesUntilState(t *testing.T, node string, signer common.Address, s
 	nextLog := time.Now().Add(15 * time.Second)
 	var nodes []*Node
 	for {
-		nodes = testListNodes(node)
+		nodes = testListNodes(t.Context(), node)
 		current := ""
 		for _, n := range nodes {
 			if n.Signer.String() != signer.String() {
@@ -1742,8 +1743,8 @@ type HeadRound struct {
 	Hash  crypto.Hash `json:"hash"`
 }
 
-func testDumpGraphHead(node string, id crypto.Hash) *HeadRound {
-	data, err := CallMixinRPC("http://"+node, "dumpgraphhead", []any{})
+func testDumpGraphHead(ctx context.Context, node string, id crypto.Hash) *HeadRound {
+	data, err := CallMixinRPC(ctx, "http://"+node, "dumpgraphhead", []any{})
 	if err != nil {
 		panic(err)
 	}
@@ -1760,10 +1761,10 @@ func testDumpGraphHead(node string, id crypto.Hash) *HeadRound {
 	return nil
 }
 
-func testDumpGraphHeadRoundAfter(node string, id crypto.Hash, round uint64) *HeadRound {
+func testDumpGraphHeadRoundAfter(ctx context.Context, node string, id crypto.Hash, round uint64) *HeadRound {
 	deadline := time.Now().Add(testStateSyncTimeout)
 	for {
-		hr := testDumpGraphHead(node, id)
+		hr := testDumpGraphHead(ctx, node, id)
 		if hr != nil && hr.Round > round {
 			return hr
 		}
@@ -1781,8 +1782,8 @@ type Info struct {
 	PoolSize  common.Integer
 }
 
-func testGetGraphInfo(node string) Info {
-	data, err := CallMixinRPC("http://"+node, "getinfo", []any{})
+func testGetGraphInfo(ctx context.Context, node string) Info {
+	data, err := CallMixinRPC(ctx, "http://"+node, "getinfo", []any{})
 	if err != nil {
 		panic(err)
 	}
@@ -1810,8 +1811,8 @@ func testGetGraphInfo(node string) Info {
 	}
 }
 
-func testGetSnapshotSoleTransaction(node, hash string) crypto.Hash {
-	data, err := CallMixinRPC("http://"+node, "getsnapshot", []any{hash})
+func testGetSnapshotSoleTransaction(ctx context.Context, node, hash string) crypto.Hash {
+	data, err := CallMixinRPC(ctx, "http://"+node, "getsnapshot", []any{hash})
 	if err != nil {
 		panic(err)
 	}
@@ -1827,8 +1828,8 @@ func testGetSnapshotSoleTransaction(node, hash string) crypto.Hash {
 	return info.Transactions[0].Hash
 }
 
-func testListMintDistributions(node string) []*common.VersionedTransaction {
-	vers, err := ListMintDistributions("http://"+node, 0, 10)
+func testListMintDistributions(ctx context.Context, node string) []*common.VersionedTransaction {
+	vers, err := ListMintDistributions(ctx, "http://"+node, 0, 10)
 	if err != nil {
 		panic(err)
 	}
@@ -1861,6 +1862,7 @@ type signerInput struct {
 	Extra      string        `json:"extra"`
 	References []crypto.Hash `json:"references"`
 	Node       string        `json:"-"`
+	ctx        context.Context
 }
 
 func (raw signerInput) ReadUTXOKeys(hash crypto.Hash, index uint) (*common.UTXOKeys, error) {
@@ -1874,7 +1876,7 @@ func (raw signerInput) ReadUTXOKeys(hash crypto.Hash, index uint) (*common.UTXOK
 		}
 	}
 
-	out, err := GetUTXO("http://"+raw.Node, hash.String(), uint64(index))
+	out, err := GetUTXO(raw.ctx, "http://"+raw.Node, hash.String(), uint64(index))
 	if err != nil {
 		return nil, err
 	}

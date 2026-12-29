@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,12 +11,12 @@ import (
 	"github.com/MixinNetwork/mixin/crypto"
 )
 
-func GetSnapshot(rpc, hash string) (*common.SnapshotWithTopologicalOrder, error) {
+func GetSnapshot(ctx context.Context, rpc, hash string) (*common.SnapshotWithTopologicalOrder, error) {
 	expected, err := crypto.HashFromString(hash)
 	if err != nil {
 		return nil, fmt.Errorf("invalid snapshot hash: %w", err)
 	}
-	raw, err := CallMixinRPC(rpc, "getsnapshot", []any{hash})
+	raw, err := CallMixinRPC(ctx, rpc, "getsnapshot", []any{hash})
 	if err != nil || raw == nil {
 		return nil, err
 	}
@@ -53,8 +54,8 @@ func GetSnapshot(rpc, hash string) (*common.SnapshotWithTopologicalOrder, error)
 	return snap, nil
 }
 
-func GetTransaction(rpc, hash string) (*common.VersionedTransaction, string, error) {
-	raw, err := CallMixinRPC(rpc, "gettransaction", []any{hash})
+func GetTransaction(ctx context.Context, rpc, hash string) (*common.VersionedTransaction, string, error) {
+	raw, err := CallMixinRPC(ctx, rpc, "gettransaction", []any{hash})
 	if err != nil || raw == nil {
 		return nil, "", err
 	}
@@ -81,8 +82,8 @@ func decodeTransactionResponse(raw []byte) (*common.VersionedTransaction, string
 	return ver, signed.Snapshot, nil
 }
 
-func SendRawTransaction(rpc, raw string) (crypto.Hash, error) {
-	body, err := CallMixinRPC(rpc, "sendrawtransaction", []any{raw})
+func SendRawTransaction(ctx context.Context, rpc, raw string) (crypto.Hash, error) {
+	body, err := CallMixinRPC(ctx, rpc, "sendrawtransaction", []any{raw})
 	if err != nil {
 		return crypto.Hash{}, err
 	}
